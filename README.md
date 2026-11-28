@@ -277,6 +277,7 @@ The owner links and removes numbers straight from WhatsApp. There is no dashboar
 ```
 .pair 265991234567     → the bot replies with a linking code
 .remove 265991234567   → logs that number out and deletes it
+.sessionid [number]    → sends a recovery file that can restore that login on a fresh deploy
 ```
 
 On the phone of the number being linked: WhatsApp → Linked devices → Link a device → Link with phone number instead, then enter the code (it is valid for about a minute; send `.pair` again for a new one). The owner gets a message in their own chat when the number finishes linking.
@@ -304,11 +305,17 @@ Each session accepts commands only from its own WhatsApp account; owner/admin co
 
 ### Keeping linked numbers connected
 
+- **Per-code reconnect policy** (`gateway/sessions/reconnect.js`): every WhatsApp close code gets its own counter and delay instead of one generic backoff. 408 timeouts back off exponentially and, after ten in a row, throw away the cached WhatsApp version and fetch a fresh one; 503 waits up to five minutes between attempts; 500 retries quickly and never touches credentials; 409/440 conflicts (including a 401 that merely mentions a conflict — that is **not** a logout) back off to two minutes and stand down for five minutes after ten, so two instances stop kicking each other off; 428/515 reconnect almost immediately. Only a real logout parks an account, and three 403 refusals in a row park it too (a banned number is not hammered forever). Credentials are never deleted by a disconnect. Per-account counters are stored in SQLite, so a panel restart mid-storm keeps the backoff position instead of resetting it.
 - The console logs a numeric disconnect status and retry delay (never session contents). Routine drops (408, 428, 515…) stay quiet unless they pile up.
 - The owner's `.status` has an **ACCOUNTS** section with each number's state, when it last heard a message, how many times it reconnected and the last disconnect code.
 - A connection that looks open but has been quiet for 30 minutes gets one real round trip to WhatsApp. A healthy idle account passes; a dead one is reconnected automatically.
 - Every minute the bot checks that no account is offline without a reconnect pending, and restarts any that are.
-- **Scheduled refresh:** every 8 hours (`recycleMs`, `0` to disable, jittered) one old connection at a time is closed and reopened, but only while nothing is downloading or queued.
+- **Message retries actually work:** each account keeps a bounded in-memory store of recent messages (20 per chat, 300 chats), a retry-counter cache, and a cacheable Signal key store, so peers asking WhatsApp to resend a message get it and key lookups do not wait on disk. After a reconnect, messages older than 30 seconds are drained for a short window instead of re-running stale commands in a burst.
+- **Auth is validated before every connection:** every stored Signal key must parse (rebuildable LID mappings are repaired automatically); a damaged login — the owner's included — stops that account with its data preserved instead of being silently replaced by a blank login.
+- **Database backup:** `database/bot.sqlite` is snapshotted to `database/bot.sqlite.backup` (validated before it replaces the previous backup) shortly after credential writes and at least every 15 minutes while it changes. If the live database is missing or corrupt at startup and the backup is valid, the backup is restored and the corrupt file is kept as `*.corrupt-<timestamp>`. Disable with `DB_BACKUP=0`; tune with `BOT_DB_BACKUP_DEBOUNCE_MS` / `BOT_DB_BACKUP_INTERVAL_MS` / `BOT_DB_BACKUP_FILE`.
+- **Recovery strings (survive a wiped panel):** the local backup above dies with the container, so each account can also be rescued from a string. The owner sends `.sessionid` (or `.sessionid <number>` for a linked account) and receives a small text file holding that account's full login snapshot — credentials plus Signal session keys, which restores more than a credentials-only Session ID. **Anyone with the string owns the account: store it like a password.** On a fresh deploy, set `SESSION_ID=<owner string>` and/or `SESSION_IDS={"owner":"...","265991111111":"..."}` (or `owner=...;265991111111=...`) and every listed account reconnects without re-pairing; linked numbers are re-registered in the account index automatically. An older string never overwrites a newer login. Set `SESSION_RECOVERY_SECRET` before minting strings and they are AES-256-GCM encrypted (the new deploy needs the same secret). Re-issue strings after a number is re-linked; WhatsApp can still log a device out from the phone itself.
+- **Remote auth mirror (automatic version of the above):** set `AUTH_MIRROR_URL` to a `postgres://…` or `mongodb://…` URL (free Neon/Supabase/Atlas tiers are fine; the `pg`/`mongodb` drivers are optional dependencies) and every account's snapshot is pushed off-container after credential/key writes (debounced; `AUTH_MIRROR_DEBOUNCE_MS`), then pulled back automatically when an account has no local credentials — e.g. first boot on a replacement panel. Set `AUTH_MIRROR_SECRET` (or reuse `SESSION_RECOVERY_SECRET`) so snapshots are encrypted before they leave the box. Disable with `AUTH_MIRROR=0`. The mirror is a safety net only: if it is slow or down, connections proceed with local storage and a single warning is logged.
+- **Host survival:** a small HTTP keep-alive server starts before WhatsApp connects (`PORT`, or 5000/3000/8000/4000; disable with `KEEPALIVE_SERVER=0`). `GET /health` and `/health/details` report only counts (connected accounts, uptime, memory) — never a number — and the server pings its own public URL (`APP_URL` / `PUBLIC_URL` / `RENDER_EXTERNAL_URL`) every 4 minutes (`KEEPALIVE_PING_MS`) so idle hosts do not sleep the bot away. A memory watchdog (`MEMORY_WATCHDOG=0` to disable, `BOT_RSS_LIMIT_MB` for the limit, default 440 MB) sheds half of every account's caches and runs the GC before the host OOM-kills the process.
 - **`.heal` (owner only):** checks every account now, reconnects the ones that are down or do not answer WhatsApp, and lists the result per number. `.heal all` reconnects every account except the one sending the command (use `.restart` for that one).
 - `.allow` users live in `database/allowed.json`, written only by `.allow` / `.disallow`. Removing a linked number does not delete the users it allowed; they are answered again if the same number is linked again.
 
@@ -359,6 +366,14 @@ database: two processes using one login make WhatsApp disconnect it
 starting this one and preserve its `.env`, session and database.
 
 ### Existing sessions and data
+
+`database/bot.sqlite` (which holds every WhatsApp login) is **not tracked by
+Git** — it is runtime state, like `.env`. Deploying new code therefore never
+overwrites it. If a deploy replaces the whole folder, copy the old `database/`
+folder across; if only `bot.sqlite` itself is lost, the bot restores it at
+boot from `database/bot.sqlite.backup`, and with `AUTH_MIRROR_URL` configured
+it can also rebuild logins from the remote mirror. Back up `database/` before
+any move anyway.
 
 The reorganization does not copy files from a remote server. If moving an existing
 bot installation, stop it and securely back up and transfer its `.env`,
