@@ -78,7 +78,7 @@ for (const [signal, failBackup] of [['SIGTERM', false], ['SIGINT', false], ['SIG
     fs.mkdirSync(path.join(dir, 'gateway', 'sessions'), { recursive: true });
     fs.copyFileSync(path.join(root, 'gateway', 'sessions', 'startup.js'), path.join(dir, 'gateway', 'sessions', 'startup.js'));
     fs.copyFileSync(path.join(root, 'lib', 'safeLog.js'), path.join(dir, 'lib', 'safeLog.js'));
-    fs.copyFileSync(path.join(root, 'bot.js'), path.join(dir, 'bot.js'));
+    fs.copyFileSync(path.join(root, 'index.js'), path.join(dir, 'index.js'));
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
     fs.writeFileSync(path.join(dir, 'preload.cjs'), `
       const Module = require('node:module');
@@ -122,11 +122,11 @@ for (const [signal, failBackup] of [['SIGTERM', false], ['SIGINT', false], ['SIG
       };
       const original = Module._load;
       Module._load = function (request, parent, isMain) {
-        if (parent?.filename.endsWith('/bot.js') && Object.hasOwn(fake, request)) return fake[request];
+        if (parent?.filename.endsWith('/index.js') && Object.hasOwn(fake, request)) return fake[request];
         return original.apply(this, arguments);
       };
     `);
-    const child = spawn(process.execPath, ['--require', path.join(dir, 'preload.cjs'), path.join(dir, 'bot.js')], {
+    const child = spawn(process.execPath, ['--require', path.join(dir, 'preload.cjs'), path.join(dir, 'index.js')], {
       cwd: dir, env: { PATH: process.env.PATH, HOME: dir, NODE_ENV: 'production', TEST_MARKER: marker, ...(failBackup ? { TEST_FAIL_BACKUP: failBackup } : {}) },
     });
     t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); fs.rmSync(dir, { recursive: true, force: true }); });

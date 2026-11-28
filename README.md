@@ -123,7 +123,7 @@ Svelte code is included here.
 
 ## How the bot runs (receptionist + workers)
 
-- **Receptionist** (`bot.js`): stays connected to WhatsApp, reads commands, checks permissions, replies. It stays small.
+- **Receptionist** (`index.js`): stays connected to WhatsApp, reads commands, checks permissions, replies. It stays small.
 - **Workers** (`lib/workers`): heavy commands (`.movie`, `.series`, `.kk`, TikTok/social, `.song`, `.video`, `.embed`, `.mfind`, `.dramabox`) run in a separate process started on demand. It exits when the job (and any open numbered list) is done and gives its memory back. If it crashes or runs out of memory, only that request fails — the bot stays online. `WORKER_MAX` (default 2) limits parallel workers, `WORKER_MAX_HEAP_MB` caps each one, `WORKERS=off` runs everything in one process for debugging.
 - **Big files** go internet → disk → WhatsApp as a stream; memory stays flat for 2 MB or 2 GB files.
 - **Storage**: bot data and the WhatsApp login keys live in one SQLite file, `database/bot.sqlite` (built into Node 22). Existing `database/*.json` files and `session/` key files are imported automatically on first start and kept as `*.migrated` / `session/.migrated-to-sqlite/` — nothing is deleted. Back up `database/bot.sqlite` (plus `jobs.sqlite`) to keep everything.
@@ -135,8 +135,7 @@ Owner/admin commands (hidden from non-owners in `.menu` and error hints):
 
 ```text
 zafar-bot/
-├── bot.js                Boot only: sessions, reload hooks
-├── index.js              Panel shim: starts the Troy engine in solo-cinema/
+├── index.js              Boot only: sessions, reload hooks
 ├── config.js             Configuration from environment variables
 │
 ├── gateway/              Frozen core. Owns sockets, routing and access. No feature logic.
@@ -349,7 +348,7 @@ Confirm the new provider allows WhatsApp bots and the required outbound traffic.
 For a panel that uses the server root as the application directory, upload the
 **contents** of `Whatsapp bot/` (including `.npmrc` and `.env.example`) to that
 root, set your private environment values, install dependencies with `npm ci`,
-and start with `npm start` (or `node --expose-gc bot.js`). The panel root then
+and start with `npm start` (or `node --expose-gc index.js`). The panel root then
 is the bot's working directory. Do not upload other projects (`scribd/`) to the bot server unless you intend to run them there.
 
 If the host instead clones the whole repository, set its working/root directory

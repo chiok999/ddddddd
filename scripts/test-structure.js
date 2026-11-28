@@ -62,41 +62,18 @@ const GROUP = '120363000000000001@g.us';
 // ─── layout ──────────────────────────────────────────────────────────────────
 test('layout: gateway, commands and lib exist; old utils/ and engine/ roots are gone', () => {
   for (const file of ['gateway/handler.js', 'gateway/guards.js', 'gateway/registry.js', 'gateway/ctx.js',
-    'gateway/sessions/manager.js', 'gateway/users/access.js', 'lib/jid.js', 'lib/downloads/gronka.js', 'bot.js', 'index.js', 'config.js']) {
+    'gateway/sessions/manager.js', 'gateway/users/access.js', 'lib/jid.js', 'lib/downloads/gronka.js', 'index.js', 'config.js']) {
     assert.ok(fs.existsSync(path.join(ROOT, file)), `${file} missing`);
   }
-  // Two entry points, each with one job: `bot.js` runs the WhatsApp bot, and
-  // `index.js` is the filename-only shim a panel needs. If index.js ever grows
-  // bot code back or starts hardcoding a path, this catches it.
-  const shim = fs.readFileSync(path.join(ROOT, 'index.js'), 'utf8');
-  assert.match(shim, /solo-cinema/, 'the panel shim must start the cinema engine');
   for (const gone of ['utils', 'engine', 'handler.js', 'database.js']) assert.equal(fs.existsSync(path.join(ROOT, gone)), false, `${gone} should have moved`);
 });
 
 // The budget is for the bot. `solo-cinema/` is a separate deployable with its
-// own package.json, entry point and suite (the panel runs it via its own
-// checkout), so counting it here measured two projects against one number and
-// forced either a pointless deletion or a silently-raised limit. It is counted
-// on its own.
-// Measured, not aspirational: a clean checkout of main counted exactly 200 bot
-// source files, so the old `count < 200` failed on every fresh clone and only
-// looked green on a machine that had already built something. The ceiling is
-// inclusive -- "under budget" means "at most this many".
-//
-// It is 201 rather than 200 because the entry point is now the panel shim
-// (`index.js`, required by eggs that hardcode that filename) and the bot's real
-// entry moved to `bot.js`: the same code, one file more. Deliberate, recorded
-// here, not a silent raise. Adding any further file means the budget is doing
-// its job and the growth needs a reason.
-const BOT_FILE_BUDGET = 201;
+// own package.json, entry point and suite (the panel runs it via MAIN_FILE), so
+// counting it here measured two projects against one number and forced either a
+// pointless deletion or a silently-raised limit. It is counted on its own.
+const BOT_FILE_BUDGET = 200;
 const SEPARATE_PROJECTS = new Set(['solo-cinema']);
-// Build output is not source. `reelbox-src/dist-test/` is generated and
-// gitignored; counting it made this test fail on every checkout that had ever
-// built the app while passing on a fresh clone -- the worst kind of budget,
-// one that measures whether you have run the build rather than how big the
-// project is. `dist`-prefixed directories are generated everywhere here, so
-// they are skipped generally rather than by name.
-const GENERATED = /^dist(-|$)/;
 const countSourceFiles = (dir, { stopAt = null } = {}) => {
   // `xjx-main/` is a downloaded reference copy of another bot, kept in the
   // workspace for comparison only (see .gitignore); it is not bot source.
@@ -104,7 +81,7 @@ const countSourceFiles = (dir, { stopAt = null } = {}) => {
   let count = 0;
   (function walk(current) {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (skip.has(entry.name) || GENERATED.test(entry.name) || (stopAt && stopAt.has(entry.name))) continue;
+      if (skip.has(entry.name) || (stopAt && stopAt.has(entry.name))) continue;
       const full = path.join(current, entry.name);
       entry.isDirectory() ? walk(full) : count++;
     }
@@ -112,9 +89,9 @@ const countSourceFiles = (dir, { stopAt = null } = {}) => {
   return count;
 };
 
-test('file budget: the bot stays within its source file ceiling', () => {
+test('file budget: the bot stays under 200 source files of its own', () => {
   const count = countSourceFiles(ROOT, { stopAt: SEPARATE_PROJECTS });
-  assert.ok(count <= BOT_FILE_BUDGET, `${count} files`);
+  assert.ok(count < BOT_FILE_BUDGET, `${count} files`);
 });
 
 test('the separate app is counted too, so neither can grow unnoticed', () => {

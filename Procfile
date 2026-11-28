@@ -1,1 +1,1 @@
-web: node --expose-gc bot.js
+web: node --expose-gc index.js

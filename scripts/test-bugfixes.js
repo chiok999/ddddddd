@@ -132,7 +132,7 @@ test('libsignal "Closing session" dumps (console.info) never reach the logs', ()
   });
   
   test('the bot refuses to start without OWNER_NUMBER', () => {
-    const r = spawnSync(process.execPath, ['bot.js'], { cwd: ROOT, env: cleanEnv(), encoding: 'utf8', timeout: 20000 });
+    const r = spawnSync(process.execPath, ['index.js'], { cwd: ROOT, env: cleanEnv(), encoding: 'utf8', timeout: 20000 });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /OWNER_NUMBER is not set/);
   });
