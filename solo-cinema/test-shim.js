@@ -70,3 +70,36 @@ test('the repository root package.json does not claim to be the engine', () => {
   assert.notEqual(root.name, engine.name, 'the two packages are distinct');
   assert.ok(fs.existsSync(path.join(ROOT, 'Procfile')), 'the root Procfile still belongs to the bot');
 });
+
+test('the panel run from a root .env alone, exactly as a panel does it', () => {
+  // The real deployment: the panel writes /home/container/.env and runs
+  // `node index.js` from there. Reproduce that with a scratch container root that
+  // holds only a .env and a symlink to this checkout, so the engine's own .env is
+  // out of the picture and anything that starts had to come from the root file.
+  // A panel clones this repository into the container root, so the scratch root
+  // gets the shim plus a link to the real engine beside it -- the same shape, and
+  // the only .env in sight is the panel's.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'troy-panel-'));
+  try {
+    fs.symlinkSync(path.join(ROOT, 'solo-cinema'), path.join(dir, 'solo-cinema'), 'dir');
+    fs.copyFileSync(SHIM, path.join(dir, 'index.js'));
+    fs.writeFileSync(path.join(dir, '.env'), 'CINEMA_PASSWORD=panel-password-1234\nPORT=0\n');
+
+    // PORT=0 is the tell. The engine's own .env sets 8080, so a boot on 0 means
+    // the panel's file was read and won; a boot on 8080 means it was ignored.
+    const result = spawnSync(process.execPath, ['index.js'], {
+      cwd: dir, encoding: 'utf8', timeout: 25000, env: { PATH: process.env.PATH, HOME: dir },
+    });
+    const out = `${result.stdout}${result.stderr}`;
+    assert.match(out, /Troy is listening/, 'the panel .env alone is enough to boot');
+    // PORT=0 asks the kernel for any free port, so the printed number is proof the
+    // file was read at all; 8080 is the engine's own .env, and seeing it would
+    // mean the panel's setting was silently ignored.
+    const port = Number((out.match(/port:\s+(\d+)/) || [])[1]);
+    assert.ok(port > 0, 'the bound port is reported');
+    assert.notEqual(port, 8080, 'the root .env decided the port, not the engine .env');
+    assert.doesNotMatch(out, /Set CINEMA_PASSWORD/, 'the password came from the root .env');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

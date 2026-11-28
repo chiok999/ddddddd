@@ -2,10 +2,10 @@
   "name": "zafar-bot",
   "version": "2.2.0",
   "description": "WhatsApp service powered by Baileys",
-  "main": "index.js",
+  "main": "bot.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node --expose-gc index.js",
+    "start": "node --expose-gc bot.js",
     "selftest": "npm run test:preflight",
     "test:structure": "node --test scripts/test-structure.js",
     "test:preflight": "node --test scripts/test-preflight.js scripts/test-readiness.js",

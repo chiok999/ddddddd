@@ -206,3 +206,17 @@ test('the panel entry-point workaround is documented where it will be found', ()
   // The shim itself must exist at the root, because that is the whole point.
   assert.ok(fs.existsSync(path.join(__dirname, '..', 'index.js')));
 });
+
+test('the panel notes say where the .env goes and that the bot still exists', () => {
+  // Both facts were wrong in an earlier revision of the shim: it chdir'd before
+  // reading anything, so a root .env was ignored, and it replaced the bot's entry
+  // point outright. An operator following the notes has to end up with a working
+  // boot, so the notes are pinned to the behaviour that was actually tested.
+  const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert.match(readme, /container root, next to\s+`index\.js`/i, 'the .env location is stated');
+  assert.match(readme, /reads that file \*before\*/i, 'and that it is read before the directory change');
+  assert.match(readme, /`bot\.js`/, 'the bot entry that moved is named, not quietly dropped');
+  // Moved, not deleted: a reader must be able to go and run it.
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'bot.js')), 'the bot entry still exists');
+  assert.match(readme, /node bot\.js/, 'and the notes say how to run it');
+});

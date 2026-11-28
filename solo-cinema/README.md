@@ -334,12 +334,24 @@ failed with `ERR_MODULE_NOT_FOUND: /home/container/index.js`, restarted, and
 failed again — reporting "exit code 0" each time, because the failure was the
 node process it launched, not the shell.
 
-The repository root therefore carries a shim at `index.js` that changes into
-`solo-cinema/` and loads `server.js`. It is not a second copy of the server:
+The repository root therefore carries a shim at `index.js` that loads
+`solo-cinema/server.js`. It is not a second copy of the server:
 `solo-cinema/server.js` remains the single entry point, and the engine still runs
-on its own (`npm start` in that directory). `index.js` is also the entry point of
-this repository's Node.js bot, so the shim replaces that file deliberately — the
-bot is not deployed from this checkout.
+on its own (`npm start` in that directory).
+
+`index.js` used to be the entry point of this repository's Node.js bot, so that
+code moved unchanged to `bot.js` rather than being deleted (`npm start` and the
+root `Procfile` now point there). Nothing is lost: this checkout can still run the
+bot with `node bot.js`, and the shim is a file that says what it does.
+
+**Where to put the `.env` on such a panel:** the container root, next to
+`index.js`, i.e. `/home/container/.env`. The shim reads that file *before*
+changing into `solo-cinema/`, because `solo-cinema/.env` in a fresh clone is not
+there and the operator only ever sees one file. If both exist, the root one wins
+and the engine's file fills in whatever it leaves out — `process.loadEnvFile`
+never overwrites a variable that is already set, and the shim reads the root file
+first. On startup the log line `port: NNNN` is the port actually bound, so a
+`PORT` that disagrees with the file is visible immediately.
 
 If the panel *does* honour a startup command, prefer the direct one and ignore the
 shim:

@@ -921,7 +921,7 @@ test('shared streaming downloader removes partial files after exceeding its cap'
 
 test('old Node runtimes fail at startup with panel-friendly guidance', () => {
   const { spawnSync } = require('node:child_process');
-  const script = `Object.defineProperty(process.versions,'node',{value:'20.19.5'}); require(${JSON.stringify(path.join(ROOT, 'index.js'))});`;
+  const script = `Object.defineProperty(process.versions,'node',{value:'20.19.5'}); require(${JSON.stringify(path.join(ROOT, 'bot.js'))});`;
   const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 5000 });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Node\.js 20\.19\.5 is too old.*22\.13/);
