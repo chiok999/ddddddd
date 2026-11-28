@@ -192,3 +192,17 @@ test('the deployment notes do not hardcode one host', () => {
   assert.ok(publicPort, 'the notes show where the port is displayed in the panel');
   assert.equal(publicPort[2], relayPorts[0], 'the example allocation and the command disagree');
 });
+
+test('the panel entry-point workaround is documented where it will be found', () => {
+  // A Pterodactyl-family egg runs a hardcoded index.js and ignores MAIN_FILE --
+  // its branch test is a quoted glob, so it compares the literal string and never
+  // matches, and both branches name the same file. On such a panel the startup
+  // command is not configurable, so the repository root now carries a shim. This
+  // is recorded because it looks like dead code to anyone who has not hit it.
+  const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert.match(readme, /index\.js/);
+  assert.match(readme, /MAIN_FILE/, 'the reason the setting does not work must be stated');
+  assert.match(readme, /quoted glob|never matches|literal/i, 'and why it fails, not just that it does');
+  // The shim itself must exist at the root, because that is the whole point.
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'index.js')));
+});
