@@ -427,8 +427,8 @@ function start({ port, host = process.env.TROY_RELAY_HOST || '0.0.0.0', key = pr
   if (!detected) {
     console.error('Troy relay will not start: no port was assigned.');
     console.error('  The panel gives a container its port and routes the world to it. Look in');
-    console.error('  the panel for the allocated port (it is shown next to the server, as in');
-    console.error('  node17.botkeep.cloud:57395) and set it:');
+    console.error('  the panel for the allocated port -- it is shown next to the server, as');
+    console.error('  in your-subdomain.example:27531 -- and set it:');
     console.error('    PORT=<that number> TROY_RELAY_KEY=<secret> node troy-relay-server.js');
     console.error('  Guessing a port would listen somewhere nothing is routed to, which looks');
     console.error('  like a working relay that never receives a request.');
