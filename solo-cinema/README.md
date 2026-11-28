@@ -334,30 +334,24 @@ failed with `ERR_MODULE_NOT_FOUND: /home/container/index.js`, restarted, and
 failed again — reporting "exit code 0" each time, because the failure was the
 node process it launched, not the shell.
 
-The repository root therefore carries a shim at `index.js` that loads
-`solo-cinema/server.js`. It is not a second copy of the server:
-`solo-cinema/server.js` remains the single entry point, and the engine still runs
-on its own (`npm start` in that directory).
+This directory therefore carries `index.js`, which starts `server.js`. It is not a
+second server: `server.js` remains the only entry point and still runs on its own
+(`npm start`), and the shim exists only so a panel that insists on that filename
+finds something that works instead of `ERR_MODULE_NOT_FOUND` and a restart loop.
 
-`index.js` used to be the entry point of this repository's Node.js bot, so that
-code moved unchanged to `bot.js` rather than being deleted (`npm start` and the
-root `Procfile` now point there). Nothing is lost: this checkout can still run the
-bot with `node bot.js`, and the shim is a file that says what it does.
-
-**Where to put the `.env` on such a panel:** the container root, next to
-`index.js`, i.e. `/home/container/.env`. The shim reads that file *before*
-changing into `solo-cinema/`, because `solo-cinema/.env` in a fresh clone is not
-there and the operator only ever sees one file. If both exist, the root one wins
-and the engine's file fills in whatever it leaves out — `process.loadEnvFile`
-never overwrites a variable that is already set, and the shim reads the root file
-first. On startup the log line `port: NNNN` is the port actually bound, so a
-`PORT` that disagrees with the file is visible immediately.
+**Deploy this directory as the application root** — the contents of
+`solo-cinema/`, not the repository root — and put `.env` beside `index.js`. Both
+files are then in the same place, which is where `server.js` looks anyway, because
+it loads `.env` from its working directory. Variables the panel exports into the
+process still take precedence over the file. The startup log prints `port: NNNN`,
+the port actually bound, so a `PORT` that disagrees with the panel's allocation is
+visible immediately.
 
 If the panel *does* honour a startup command, prefer the direct one and ignore the
 shim:
 
 ```sh
-cd solo-cinema && npm ci --omit=dev && npm start
+npm ci --omit=dev && npm start
 ```
 
 ### Deploying to a panel (Pterodactyl, Pelican, CoalByte, Botkeep, similar)

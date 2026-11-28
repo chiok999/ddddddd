@@ -118,7 +118,7 @@ Stated plainly, because earlier notes drifted into implying otherwise:
 ## Testing
 
 ```bash
-npm test     # 149 tests
+npm test     # 147 tests
 ```
 
 They fall into four groups: the HTTP surface (auth, origin checks, session
