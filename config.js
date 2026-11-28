@@ -44,7 +44,7 @@ const movieCapDefault = UNLIMITED_MB;
 
 module.exports = {
   // No built-in owner or admins: both come only from the private environment.
-  // index.js refuses to start when OWNER_NUMBER is empty.
+  // bot.js refuses to start when OWNER_NUMBER is empty.
   ownerNumber: list(env.OWNER_NUMBER),
   // Bot admins: full owner-level access, no need to .allow them
   adminNumbers: list(env.ADMIN_NUMBERS),

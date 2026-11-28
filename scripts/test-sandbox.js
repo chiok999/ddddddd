@@ -8,7 +8,10 @@ const path = require('node:path');
 
 const SOURCE_ROOT = path.resolve(__dirname, '..');
 const SOURCE_DIRS = ['commands', 'gateway', 'lib', 'scripts'];
-const SOURCE_FILES = ['index.js', 'config.js', 'package.json', 'package-lock.json', 'Procfile'];
+// Both entries are copied: `bot.js` is the bot's real entry point, and
+// `index.js` is now the panel shim that starts Troy instead. Tests that spawn
+// the bot must use bot.js; tests that check the panel contract use index.js.
+const SOURCE_FILES = ['index.js', 'bot.js', 'config.js', 'package.json', 'package-lock.json', 'Procfile'];
 const SKIP_DIRS = new Set(['node_modules', 'database', 'session', 'temp', 'tmp', 'data', 'bin', 'secrets', 'cookies']);
 
 function sourceOnly(file) {

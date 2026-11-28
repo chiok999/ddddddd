@@ -487,6 +487,10 @@ server.listen(config.port() ? Number(config.port()) : 3000, '0.0.0.0', () => {
   // hosting panel's console log is enough to diagnose a dead deployment.
   const net = require('./network');
   console.log('Troy is listening');
+  // The bound port, not the configured one: a panel that exports PORT overrides
+  // .env, and "which port am I actually on" is the first question when a
+  // deployment is not reachable. server.address() is the truth.
+  console.log(`  port:     ${server.address().port}`);
   console.log(`  outbound: ${net.forceIPv4 ? 'IPv4 preferred' : 'both families'}` + (net.ipv6Unrouted ? ' (no IPv6 route detected)' : ''));
   const { chooseFfmpeg, ffmpegCandidates, staticFfmpegExpectedPath } = require('./transcode');
   // Conversion is the only playback path, so verify by running the same probes

@@ -317,6 +317,49 @@ npm ci
 CINEMA_PASSWORD='a-long-unique-password' PORT=3000 npm start
 ```
 
+### Panels that will only run `index.js`
+
+Some Pterodactyl-family eggs — CoalByte among them — run this, verbatim:
+
+```sh
+if [[ "${MAIN_FILE}" == "*.js" ]]; then node ".../index.js"; else tsx ".../index.js"; fi
+```
+
+Two things make configuration useless there: `"*.js"` is a *quoted* glob, so the
+test compares the literal string and never matches, and **both** branches name
+`index.js` regardless of `MAIN_FILE`. The startup command is therefore not a
+setting; the filename is the entry point. A panel of this kind installed Troy's
+dependencies correctly (52 packages, from `solo-cinema/package.json`) and then
+failed with `ERR_MODULE_NOT_FOUND: /home/container/index.js`, restarted, and
+failed again — reporting "exit code 0" each time, because the failure was the
+node process it launched, not the shell.
+
+The repository root therefore carries a shim at `index.js` that loads
+`solo-cinema/server.js`. It is not a second copy of the server:
+`solo-cinema/server.js` remains the single entry point, and the engine still runs
+on its own (`npm start` in that directory).
+
+`index.js` used to be the entry point of this repository's Node.js bot, so that
+code moved unchanged to `bot.js` rather than being deleted (`npm start` and the
+root `Procfile` now point there). Nothing is lost: this checkout can still run the
+bot with `node bot.js`, and the shim is a file that says what it does.
+
+**Where to put the `.env` on such a panel:** the container root, next to
+`index.js`, i.e. `/home/container/.env`. The shim reads that file *before*
+changing into `solo-cinema/`, because `solo-cinema/.env` in a fresh clone is not
+there and the operator only ever sees one file. If both exist, the root one wins
+and the engine's file fills in whatever it leaves out — `process.loadEnvFile`
+never overwrites a variable that is already set, and the shim reads the root file
+first. On startup the log line `port: NNNN` is the port actually bound, so a
+`PORT` that disagrees with the file is visible immediately.
+
+If the panel *does* honour a startup command, prefer the direct one and ignore the
+shim:
+
+```sh
+cd solo-cinema && npm ci --omit=dev && npm start
+```
+
 ### Deploying to a panel (Pterodactyl, Pelican, CoalByte, Botkeep, similar)
 
 These panels give a container a fixed allocation -- one public `host:port` routed

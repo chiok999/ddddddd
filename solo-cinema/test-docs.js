@@ -192,3 +192,31 @@ test('the deployment notes do not hardcode one host', () => {
   assert.ok(publicPort, 'the notes show where the port is displayed in the panel');
   assert.equal(publicPort[2], relayPorts[0], 'the example allocation and the command disagree');
 });
+
+test('the panel entry-point workaround is documented where it will be found', () => {
+  // A Pterodactyl-family egg runs a hardcoded index.js and ignores MAIN_FILE --
+  // its branch test is a quoted glob, so it compares the literal string and never
+  // matches, and both branches name the same file. On such a panel the startup
+  // command is not configurable, so the repository root now carries a shim. This
+  // is recorded because it looks like dead code to anyone who has not hit it.
+  const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert.match(readme, /index\.js/);
+  assert.match(readme, /MAIN_FILE/, 'the reason the setting does not work must be stated');
+  assert.match(readme, /quoted glob|never matches|literal/i, 'and why it fails, not just that it does');
+  // The shim itself must exist at the root, because that is the whole point.
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'index.js')));
+});
+
+test('the panel notes say where the .env goes and that the bot still exists', () => {
+  // Both facts were wrong in an earlier revision of the shim: it chdir'd before
+  // reading anything, so a root .env was ignored, and it replaced the bot's entry
+  // point outright. An operator following the notes has to end up with a working
+  // boot, so the notes are pinned to the behaviour that was actually tested.
+  const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert.match(readme, /container root, next to\s+`index\.js`/i, 'the .env location is stated');
+  assert.match(readme, /reads that file \*before\*/i, 'and that it is read before the directory change');
+  assert.match(readme, /`bot\.js`/, 'the bot entry that moved is named, not quietly dropped');
+  // Moved, not deleted: a reader must be able to go and run it.
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'bot.js')), 'the bot entry still exists');
+  assert.match(readme, /node bot\.js/, 'and the notes say how to run it');
+});
