@@ -18,7 +18,7 @@ test('the documented limits are the configured ones', () => {
   // Each pair is [what the document claims, where the truth comes from].
   const claims = [
     [/`leadSeconds` is (\d+)/, config.leadSeconds()],
-    [/\| segment length \| (\d+) s \|/, 4],
+    [/\| segment length \| (\d+) s \|/, config.hlsTime()],
     [/\| startup deadline \| (\d+) s \|/, Math.round(config.startupMs() / 1000)],
     [/\| idle expiry \| (\d+) min \|/, Math.round(config.idleMs() / 60000)],
     [/\| concurrent jobs \| (\d+), server-wide \|/, 1],
@@ -29,8 +29,8 @@ test('the documented limits are the configured ones', () => {
     assert.equal(Number(found[1]), actual, `${found[0]} but the code says ${actual}`);
   }
   // The rungs, as a list rather than a number.
-  assert.deepEqual(config.ladder(), ['240', '360']);
-  assert.match(DOC, /240p and 360p/);
+  assert.deepEqual(config.ladder(), ['360']);
+  assert.match(DOC, /\| rungs \| 360p \|/);
 });
 
 test('the document does not resurrect limits that were removed', () => {
