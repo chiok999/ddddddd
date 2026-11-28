@@ -154,3 +154,41 @@ test('the player features the README describes exist in the player', () => {
   assert.doesNotMatch(readme, /local SRT\/VTT subtitle uploads are supported/i);
   assert.doesNotMatch(readme, /\*\*Subtitle height\*\*/);
 });
+
+test('the deployment notes do not hardcode one host', () => {
+  // These notes have now outlived a hosting provider. They named a specific
+  // container host and port in the example commands, so when that host was
+  // retired the instructions pointed at something that no longer resolved --
+  // including the relay's own "no port assigned" error message.
+  const docs = ['README.md', 'ARCHITECTURE.md', 'UI.md'];
+  // Hosts that were used once and are gone, or that are not this project's.
+  const dead = [/node17\.botkeep\.cloud/, /hiddencloud/i, /hidencloud/i];
+  for (const doc of docs) {
+    const text = fs.readFileSync(path.join(__dirname, doc), 'utf8');
+    for (const pattern of dead) {
+      assert.doesNotMatch(text, pattern, `${doc} still names a retired host ${pattern}`);
+    }
+  }
+  // The relay's refusal message must use an example that is obviously not real,
+  // and must not name a host at all.
+  const relay = fs.readFileSync(path.join(__dirname, 'troy-relay-server.js'), 'utf8');
+  assert.doesNotMatch(relay, /node17|botkeep\.cloud/i, 'the relay message names a retired host');
+  assert.match(relay, /your-subdomain\.example/, 'the worked example is clearly fictional');
+
+  // The port must always be described as the panel's, and the worked example must
+  // be an example rather than a claim about where this runs.
+  const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert.match(readme, /let the panel supply PORT/, 'the port comes from the panel, never a default');
+  assert.match(readme, /never in a file committed to git/, 'secrets belong in the panel, not the repo');
+  assert.match(readme, /This host is not special/, 'the notes must not be tied to one provider');
+  // Every command example that sets PORT uses the same allocation as the panel.
+  // The local `PORT=3000` run belongs to a different section and is deliberately
+  // not an allocation, so only the relay's own example is compared.
+  const relayPorts = [...readme.matchAll(/PORT=(\d{2,5})\s+node troy-relay-server\.js/g)].map((m) => m[1]);
+  assert.equal(relayPorts.length, 1, 'exactly one relay command is shown');
+  // The panel's allocation and the relay's port must agree, or the commands
+  // cannot both be right.
+  const publicPort = readme.match(/as in ([a-z0-9.]+):(\d{2,5})/i);
+  assert.ok(publicPort, 'the notes show where the port is displayed in the panel');
+  assert.equal(publicPort[2], relayPorts[0], 'the example allocation and the command disagree');
+});

@@ -12,22 +12,31 @@ refused by the provider CDNs — this server's address with `426`, Cloudflare's 
 stopped fetching media itself.
 
 ```
-browser → Troy (hiddencloud) → relay (bot-keep) → provider CDN
-                                  troy-relay-server.js
+browser → Troy (front end)  →  relay (troy-relay-server.js)  →  provider CDN
 ```
+
+The two halves do not have to be on the same host, and the relay does not have to
+be on the same cloud: it needs a port, a shared secret, and a route from Troy to
+it. Moving either half is a matter of the two `CINEMA_RELAY_*` values on the Troy
+side and the port the panel assigns on the relay side -- no code change.
 
 Three things had to be right, and each one cost a restart to find:
 
 1. **The relay must be started with node**, not as a program — `node troy-relay-server.js`.
 2. **It must listen on the port the panel assigned**, from the panel's own `PORT`
    variable, because that is the only port routed to the outside world.
-3. **It must load the panel's `.env`**, because Botkeep writes `PORT`,
-   `TROY_RELAY_KEY` and `CINEMA_PASSWORD` into that file and exports nothing. It
-   now does this itself.
+3. **It must load the panel's `.env`**, because these panels write `PORT`,
+   `TROY_RELAY_KEY` and `CINEMA_PASSWORD` into that file and export nothing. It
+   does this itself.
 
-Once the relay answered `/health` at `http://node17.botkeep.cloud:57395/health`,
-playback worked with no further changes: the same two `CINEMA_RELAY_*` variables
-on Troy were already correct.
+Once the relay answers `/health` on the panel's own `host:port`, playback works
+with no further changes: the two `CINEMA_RELAY_*` values on Troy are all that tie
+the halves together.
+
+**Nothing above is tied to a particular panel.** Earlier revisions of this file
+named one host and one port; that host is gone and the notes went stale with it.
+The only facts that matter are the three numbered above, and the port always
+comes from the panel.
 
 ## Playback modes
 
@@ -171,10 +180,10 @@ container that cannot run Troy itself.
 ```sh
 # on the relay host. The port is the one YOUR panel assigned -- a panel routes the
 # outside world to that port and to nothing else. It is shown beside the server,
-# as in node17.botkeep.cloud:57395.
-TROY_RELAY_KEY=<the same secret> PORT=57395 node troy-relay-server.js
-#   → listening: 0.0.0.0:57395   (port from PORT)
-#   → health:    http://localhost:57395/health
+# as in zafar.coalbyte.fun:27531. Panels also call it an allocation.
+TROY_RELAY_KEY=<the same secret> PORT=27531 node troy-relay-server.js
+#   → listening: 0.0.0.0:27531   (port from PORT)
+#   → health:    http://localhost:27531/health
 
 **The panel does not export its variables.** Botkeep writes `CINEMA_PASSWORD`,
 `PORT` and `TROY_RELAY_KEY` to a `.env` file inside the container and says so on
@@ -210,7 +219,7 @@ run unsigned, and says so. If its port is taken it says that too, instead of
 restarting in a loop.
 
 # on Troy
-CINEMA_RELAY_URL=http://node17.botkeep.cloud:57395
+CINEMA_RELAY_URL=http://zafar.coalbyte.fun:27531
 CINEMA_RELAY_KEY=<the same secret>
 ```
 
@@ -308,7 +317,38 @@ npm ci
 CINEMA_PASSWORD='a-long-unique-password' PORT=3000 npm start
 ```
 
-On Botkeep, set `CINEMA_PASSWORD` privately in Environment and let the host supply `PORT`. The app loads `.env` from its working directory at startup; variables already exported by the host take precedence over `.env`. Restart after changing it. If the panel writes `.env` elsewhere, set the working directory to the directory containing the file or export the variable directly. Use Node.js 22.13 or later and HTTPS. If the GitHub integration clones the **entire repository**, do not use the root bot startup command: configure its working directory as `solo-cinema`, or (if the panel supports shell startup commands) use `cd solo-cinema && npm ci --omit=dev && npm start`. If the panel supports a project root, set it to `solo-cinema` and use `npm ci --omit=dev` as the install command and `npm start` as the startup command. Panel behavior has not been verified; check the startup log and do not assume GitHub automatically deploys the subfolder. The password must be at least 12 characters. Use HTTPS; HTTP does not protect the password or streams in transit. Do not expose this service on an untrusted network without HTTPS. A restart signs you out and invalidates stream links, but your browser watchlist remains. The public HTTPS proxy refuses private and reserved addresses on every connection and redirect; DNS is checked on connection. Provider integration requires a separate security review and safe handling for every provider-controlled request.
+### Deploying to a panel (Pterodactyl, Pelican, CoalByte, Botkeep, similar)
+
+These panels give a container a fixed allocation -- one public `host:port` routed
+in from outside -- and expect an application to listen on it. The panel writes its
+variables to `.env`; it does not export them to the process.
+
+```sh
+# In the panel's Environment tab, never in a file committed to git:
+#   CINEMA_PASSWORD=<at least 12 characters>
+#   TROY_RELAY_KEY=<at least 16 characters>   (only if this box also relays)
+# then let the panel supply PORT. Do not set it by hand.
+
+# Startup command, with the project root set to solo-cinema:
+npm ci --omit=dev && npm start
+```
+
+Three things to check in the startup log, in this order:
+
+1. `Troy is listening` -- if this is missing, the process did not start.
+2. the port it prints -- it must equal the allocation in the panel, not a default.
+3. `ffmpeg: ok` plus a path -- without it, conversion cannot run, and only
+   direct-relay sources will play.
+
+The container needs no persistent disk for playback: relayed streams write
+nothing, and converted segments go to the temp directory. If the panel offers a
+volume, mounting it at `CINEMA_TMPDIR` keeps conversion off the container's own
+filesystem. CPU matters more than disk: the converter holds a 1.5-2.5x realtime
+encode on two cores but will fall behind on one, and a conversion that cannot keep
+up is what makes playback stall.
+
+**This host is not special.** Everything above is the same on any panel; the only
+values that differ are the allocation and the secrets. The app loads `.env` from its working directory at startup; variables already exported by the host take precedence over `.env`. Restart after changing it. If the panel writes `.env` elsewhere, set the working directory to the directory containing the file or export the variable directly. Use Node.js 22.13 or later and HTTPS. If the GitHub integration clones the **entire repository**, do not use the root bot startup command: configure its working directory as `solo-cinema`, or (if the panel supports shell startup commands) use `cd solo-cinema && npm ci --omit=dev && npm start`. If the panel supports a project root, set it to `solo-cinema` and use `npm ci --omit=dev` as the install command and `npm start` as the startup command. Panel behavior has not been verified; check the startup log and do not assume GitHub automatically deploys the subfolder. The password must be at least 12 characters. Use HTTPS; HTTP does not protect the password or streams in transit. Do not expose this service on an untrusted network without HTTPS. A restart signs you out and invalidates stream links, but your browser watchlist remains. The public HTTPS proxy refuses private and reserved addresses on every connection and redirect; DNS is checked on connection. Provider integration requires a separate security review and safe handling for every provider-controlled request.
 
 There is no persistent disk media cache. Only the conversion fallback writes temporary HLS segments; relayed playback writes nothing. Browser support, source CORS-independent proxying, bandwidth, DRM and format compatibility still limit playback. The server is a private tool, not hardened for multiuser or high-traffic use. The offline suite includes mocked HTTP and simulated-DOM playback fallback, not a real browser. All provider adapters, token sandbox, subtitles, fallback and catalog lookups were tested with offline fixtures only; live provider access, playback and Botkeep deployment have not been verified. Some providers require particular headers or DRM that this player does not support.
 
