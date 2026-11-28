@@ -91,10 +91,9 @@ Scope: full test run, syntax pass, dependency audit, static scans, live boot
 smoke test. Branch `arena/87018650-ddddddd` at `083c26f`.
 
 - `npm test`: **342 passing, 0 failing** (structure 42, preflight/readiness 59,
-  media 88, bugfixes 13, sessions 109, workers 11, storage 20). The bot's entry
-  point is now `bot.js` (the root `index.js` is the panel shim that starts Troy).
+  media 88, bugfixes 13, sessions 109, workers 11, storage 20).
 - `node --check` on every JS file under commands/gateway/lib/scripts plus
-  bot.js/index.js/config.js: **154/154 clean**.
+  index.js/config.js: **154/154 clean**.
 - Live boot (scratch DB): starts, `GET /health` and `/health/details` answer
   counts-only JSON (no numbers/session data), graceful SIGTERM exit 0, and a
   shutdown `bot.sqlite.backup` is written.
