@@ -23,3 +23,8 @@
 
 # Cloned separately for reference (chiok999/reelbox); not part of this repo
 /reelbox/
+
+# Secrets: never commit these. The relay reads a .env next to itself.
+.env
+.env.*
+!.env.example
