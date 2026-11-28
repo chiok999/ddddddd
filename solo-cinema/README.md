@@ -29,6 +29,9 @@ Three things had to be right, and each one cost a restart to find:
    `TROY_RELAY_KEY` and `CINEMA_PASSWORD` into that file and export nothing. It
    does this itself.
 
+`/health` belongs to the **relay**, not to Troy: Troy has no health route, so a
+404 there is normal. Check `/health` on the relay box.
+
 Once the relay answers `/health` on the panel's own `host:port`, playback works
 with no further changes: the two `CINEMA_RELAY_*` values on Troy are all that tie
 the halves together.
@@ -356,6 +359,11 @@ npm ci --omit=dev && npm start
 
 ### Deploying to a panel (Pterodactyl, Pelican, CoalByte, Botkeep, similar)
 
+**This directory is the whole deployable.** It has its own `package.json`, its own
+entry points and its own built UI in `app/dist/`; it needs nothing from the parent
+repository and is not affected by it. Upload or clone `solo-cinema/` as the
+application root and ignore everything above it.
+
 These panels give a container a fixed allocation -- one public `host:port` routed
 in from outside -- and expect an application to listen on it. The panel writes its
 variables to `.env`; it does not export them to the process.
@@ -374,6 +382,8 @@ Three things to check in the startup log, in this order:
 
 1. `Troy is listening` -- if this is missing, the process did not start.
 2. the port it prints -- it must equal the allocation in the panel, not a default.
+   (`port: NNNN` is the port actually bound, so an exported `PORT` that overrides
+   `.env` is visible rather than guessed at.)
 3. `ffmpeg: ok` plus a path -- without it, conversion cannot run, and only
    direct-relay sources will play.
 
