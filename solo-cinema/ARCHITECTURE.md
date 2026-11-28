@@ -45,10 +45,10 @@ It is **not** a download, and it is **not** a completed file.
 | limit | value | where |
 |---|---|---|
 | concurrent jobs | 1, server-wide | `transcode.js` returns 409 to a second session |
-| rungs | 240p and 360p | `config.ladder()` |
+| rungs | 360p | `config.ladder()` |
 | rate control | CRF 30 (240p) / CRF 27 (360p), ceiling 250k / 500k | `transcode.js` |
 | codec profile | main @3.1 (240p) / high @3.1 (360p) | declared in the master playlist |
-| segment length | 4 s | `HLSTIME` |
+| segment length | 2 s | `config.hlsTime()` (`CINEMA_HLSTIME`) |
 | startup deadline | 45 s | `config.startupMs()` |
 | idle expiry | 10 min | `config.idleMs()` |
 | output size cap | **none** | removed by request; the disk can fill |

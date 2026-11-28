@@ -9,9 +9,8 @@
  * test that changes a variable between cases is still honoured.
  */
 
-const { statfsSync } = require('node:fs');
-
 const RUNG_HEIGHTS = ['240', '360'];
+const DEFAULT_LADDER = ['360'];
 
 function number(name, fallback, { min, max, integer = false } = {}) {
   const raw = process.env[name];
@@ -28,6 +27,11 @@ function flag(name, fallback) {
   return ['1', 'true', 'yes', 'on'].includes(String(raw).toLowerCase());
 }
 
+/** HLS segment duration in seconds. Lower values cut startup latency. */
+function hlsTime() {
+  return number('CINEMA_HLSTIME', 2, { min: 2, max: 6, integer: true });
+}
+
 /** Lead time the encoder may run ahead of the viewer, in seconds. */
 function leadSeconds() {
   return number('CINEMA_LEAD_SECONDS', 12, { min: 2, max: 30, integer: true });
@@ -36,37 +40,27 @@ function leadSeconds() {
 /**
  * How far ahead of playback the encoder may run, in seconds.
  *
- * Sized from free disk rather than a constant: "always ahead" that fills the
- * volume is not ahead of anything. Both rungs together write roughly 282 KB/s,
- * so this is minutes of runway rather than a guess. Bounded so a small tmpfs
- * still gets a usable window and a large disk does not convert a whole film
- * nobody is going to watch to the end.
+ * Defaults to 0 (uncapped / no SIGSTOP throttling) so big servers can encode
+ * at full speed. Set CINEMA_LEAD_CAP_SECONDS to a positive number to re-enable
+ * lead throttling.
  */
 function leadCapSeconds() {
-  // An explicit setting wins: a tiny tmpfs or a shared volume needs a bound the
-  // free-space figure cannot know about.
   if (process.env.CINEMA_LEAD_CAP_SECONDS !== undefined && process.env.CINEMA_LEAD_CAP_SECONDS !== '') {
-    return number('CINEMA_LEAD_CAP_SECONDS', 600, { min: 30, max: 900, integer: true });
+    const raw = Number(process.env.CINEMA_LEAD_CAP_SECONDS);
+    if (Number.isFinite(raw) && raw <= 0) return 0;
+    return number('CINEMA_LEAD_CAP_SECONDS', 0, { min: 30, max: 3600, integer: true });
   }
-  const fallback = 600;
-  try {
-    const stat = statfsSync(require('node:os').tmpdir());
-    const free = Number(stat.bavail) * Number(stat.bsize);
-    if (!Number.isFinite(free) || free <= 0) return fallback;
-    return Math.max(30, Math.min(900, Math.floor((free * 0.6) / (282 * 1000))));
-  } catch {
-    return fallback;
-  }
+  return 0;
 }
 
 /** Which ladder rungs to build, in the order they appear in the master playlist. */
 function ladder() {
   const raw = process.env.CINEMA_LADDER;
-  if (raw === undefined || raw.trim() === '') return RUNG_HEIGHTS.slice();
+  if (raw === undefined || raw.trim() === '') return DEFAULT_LADDER.slice();
   const chosen = raw.split(',').map((rung) => rung.trim()).filter((rung) => RUNG_HEIGHTS.includes(rung));
   // An empty or wholly invalid list would build a master playlist with no rungs,
   // which is a broken player rather than a configuration choice.
-  return chosen.length ? chosen : RUNG_HEIGHTS.slice();
+  return chosen.length ? chosen : DEFAULT_LADDER.slice();
 }
 
 /** How long an idle conversion is kept before it is torn down. */
@@ -81,6 +75,7 @@ function startupMs() {
 
 module.exports = {
   RUNG_HEIGHTS,
+  hlsTime,
   leadSeconds,
   leadCapSeconds,
   ladder,

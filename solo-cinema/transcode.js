@@ -26,20 +26,11 @@ function movieDuration(buffer,start,size,header){
  }return null;
 }
 
-// Reject non-fast-start MP4s before downloading the full file. FFmpeg's pipe input cannot seek back to a trailing moov atom.
-// HLS segment length in seconds. Keyframes are forced onto this exact grid, so
-// every segment is this long whatever the source framerate is.
-const HLSTIME=4;
+// HLS segment length in seconds is read from config.hlsTime() (default 2 s).
+// Keyframes are forced onto this exact grid, so every segment is this long
+// whatever the source framerate is.
 
-// Seconds of finished output the player needs to keep going, and the point at
-// which a paused player may start again. The gap is what stops it flapping.
-// A player opens the gate and immediately consumes what is there. At 2 s against
-// a 4 s segment that means half a segment of runway, which drains at once and
-// re-pauses -- the loop where playback never quite starts. One whole segment is
-// the smallest amount that survives being played.
-const MIN_LEAD=HLSTIME, RESUME_LEAD=HLSTIME*3;
-
-function fastStartGate(limit=8*1024*1024,seekOffset=0){
+function fastStartGate(limit=32*1024*1024,seekOffset=0){
  let buffer=Buffer.alloc(0),offset=0,seenFtyp=false,ready=false;
  return new Transform({transform(chunk,encoding,callback){
   if(ready){this.push(chunk);return callback();}
@@ -268,22 +259,20 @@ function createTranscoder({open, executable, tmpdir=os.tmpdir(), idleMs=config.i
       //
       // h264_rkmpp takes neither -preset nor -threads, and scaling stays on the
       // plain software filter so it works on any build.
+      const hlsTime=config.hlsTime();
+      job.hlsTime=hlsTime;
       const videoOptions=rung=>encoder==='h264_rkmpp'
         ? ['-c:v','h264_rkmpp','-rc_mode','CBR']
         : rung==='240'
           ? ['-c:v','libx264','-preset','veryfast','-profile:v','main','-level','3.1','-crf','30','-threads','0','-sc_threshold','0']
-          : ['-c:v','libx264','-preset','medium','-profile:v','high','-level','3.1','-crf','27','-threads','0',
-             // Spelled out rather than inherited from `-preset medium`: every one
-             // of these was measured, and a future FFmpeg moving a preset default
-             // would silently change what we ship and what the bitrate table below
-             // claims.
-             '-x264-params','cabac=1:deblock=1,1:8x8dct=1:mbtree=1:bframes=3:b-adapt=2:ref=3:subme=7:trellis=1:rc-lookahead=30:aq-mode=3:direct=auto:me=umh'];
-      // Two rungs, and FFmpeg must never write a segment before it is complete:
+          : ['-c:v','libx264','-preset','veryfast','-profile:v','high','-level','3.1','-crf','27','-threads','0','-sc_threshold','0',
+             '-x264-params','rc-lookahead=15:bframes=3:b-adapt=1:ref=2'];
+      // FFmpeg must never write a segment before it is complete:
       // a half-written playlist is what makes a player re-request and jump back.
       // `-maxrate` is the ceiling CRF may climb to on a hard scene and `-bufsize`
       // is how much of that a player may be asked to absorb; three seconds of it
       // keeps the declared BANDWIDTH honest without stalling a segment.
-      const output=(rung,w,h,ceiling,audio,dir)=>['-map','0:v:0','-map','0:a:0?','-vf',`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,...videoOptions(rung),'-pix_fmt','yuv420p','-maxrate',ceiling,'-bufsize',`${parseInt(ceiling)*3}k`,'-force_key_frames',`expr:gte(t,n_forced*${HLSTIME})`,'-c:a','aac','-b:a',audio,'-ac','2','-ar','48000','-f','hls','-hls_time',String(HLSTIME),'-hls_list_size','0','-hls_playlist_type','event','-hls_flags','temp_file+independent_segments','-hls_segment_filename',`${dir}/index%d.ts`,`${dir}/index.m3u8`];
+      const output=(rung,w,h,ceiling,audio,dir)=>['-map','0:v:0','-map','0:a:0?','-vf',`scale=${w}:${h}:flags=fast_bilinear:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,...videoOptions(rung),'-pix_fmt','yuv420p','-maxrate',ceiling,'-bufsize',`${parseInt(ceiling)*3}k`,'-force_key_frames',`expr:gte(t,n_forced*${hlsTime})`,'-c:a','aac','-b:a',audio,'-ac','2','-ar','48000','-f','hls','-hls_time',String(hlsTime),'-hls_list_size','0','-hls_playlist_type','event','-hls_flags','temp_file+independent_segments','-hls_segment_filename',`${dir}/index%d.ts`,`${dir}/index.m3u8`];
       // No -readrate: it caps the input at a multiple of realtime, so a value
       // below 1 makes it arithmetically impossible for the encoder to stay ahead
       // and the buffer drains 15% per second. Read as fast as the encoder can and
@@ -311,50 +300,35 @@ function createTranscoder({open, executable, tmpdir=os.tmpdir(), idleMs=config.i
       job.proc=spawn(binary,args,{cwd:job.dir,stdio:['pipe','ignore','pipe'],shell:false});let stderr='',diskFull=false;job.proc.stderr.on('data',chunk=>{stderr=(stderr+chunk.toString('utf8')).slice(-8192);if(/no space left on device|disk quota exceeded/i.test(stderr))diskFull=true;});
       job.proc.once('error',err=>{if(['ENOENT','EACCES','EPERM','ENOEXEC'].includes(err.code))binaryPromise=null;job.error=executableError(err);void stop(job);});
       job.proc.once('close',code=>{if(!job.stopped && code!==0){if(!job.error)job.error=ffmpegExitError(code,diskFull?'no space left on device':stderr);void stop(job);}});
-      job.input=resumableInput(response,async(offset,validator)=>{const timer=setTimeout(()=>job.controller.abort(),30000);try{return await open(source,job.controller.signal,offset,validator,true);}finally{clearTimeout(timer);}},job.controller.signal);job.gate=fastStartGate(8*1024*1024,seekOffset);job.input.on('error',err=>{if(!job.stopped){job.error=err.message || 'Source stream failed';void stop(job);}});job.gate.on('error',err=>{if(!job.stopped){job.error=err.message;void stop(job);}});job.proc.stdin.on('error',()=>{});job.input.pipe(job.gate).pipe(job.proc.stdin);
+      job.input=resumableInput(response,async(offset,validator)=>{const timer=setTimeout(()=>job.controller.abort(),30000);try{return await open(source,job.controller.signal,offset,validator,true);}finally{clearTimeout(timer);}},job.controller.signal);job.gate=fastStartGate(32*1024*1024,seekOffset);job.input.on('error',err=>{if(!job.stopped){job.error=err.message || 'Source stream failed';void stop(job);}});job.gate.on('error',err=>{if(!job.stopped){job.error=err.message;void stop(job);}});job.proc.stdin.on('error',()=>{});job.input.pipe(job.gate).pipe(job.proc.stdin);
       job.monitor=setInterval(()=>{if(!job.stopped && job.ready && job.proc?.exitCode!==null && Date.now()-job.lastAccess>idleMs){job.error='Conversion expired after inactivity';void stop(job);}},2000);job.monitor.unref();
-      // Throttle by signal. `ahead` is recomputed here rather than trusted from
-      // the client's report, so a stalled player cannot park the encoder and a
-      // fast one cannot run it into the disk.
-      // The floor is deliberately low: a large cap on a slow box would let a
-      // job fill the disk before the viewer ever reaches it. 30s is still eight
-      // segments of runway, well above the 2x-segment minimum for a pause to be
-      // worth taking.
-      const cap=Math.max(30,Math.min(900,config.leadCapSeconds()));
-      // The throttle needs the *lead* -- finished output ahead of the viewer --
-      // not the total encoded. Comparing total encoded to the cap would latch
-      // stopped forever once the encode passed it, which is exactly the
-      // "resumed playback never uncovers" failure. Counting .ts files is exact
-      // now that every segment is HLSTIME long, and avoids re-parsing a playlist
-      // every second.
-      job.measure=async()=>{
-        try{
-          const names=await fsp.readdir(path.join(job.dir,rungDirs[0]));
-          let done=0;
-          for(const n of names) if(/^index\d+\.ts$/.test(n)) done++;
-          const encoded=done*HLSTIME;
-          // `encoded` counts from the job's start; the client reports a position on
-          // the full timeline. Subtracting one from the other without removing the
-          // offset made this return 0 for every seek, so the throttle never paused
-          // the encoder and the disk cap could be overrun by `offset` seconds.
-          const played=job.position ? Math.max(0,(Number(job.position.seconds)||0)-(job.offset||0)) : 0;
-          return Math.max(0,encoded-played);
-        }catch{return null;}
-      };
-      const throttler=setInterval(()=>{
-        const proc=job.proc;
-        if(job.stopped || !proc || proc.exitCode!==null || !job.ready) return;
-        const now=Date.now();
-        if(proc.pid===undefined) return;
-        // A stop must never fire into a job that has already been killed, and a
-        // resumed viewer must never be left parked: SIGCONT after 30s of silence.
-        if(job.paused && now-job.pausedAt>30000){try{process.kill(proc.pid,'SIGCONT');}catch{}job.paused=false;job.pausedAt=0;return;}
-        job.measure?.().then(seconds=>{
-          if(job.stopped || seconds===null) return;
-          if(!job.paused && seconds>cap){try{process.kill(proc.pid,'SIGSTOP');job.paused=true;job.pausedAt=Date.now();}catch{}}
-          else if(job.paused && seconds<cap/2){try{process.kill(proc.pid,'SIGCONT');job.paused=false;job.pausedAt=0;}catch{}}
-        }).catch(()=>{});
-      },1000);throttler.unref();job.throttler=throttler;
+      // Optional lead-cap throttling: disabled (0) by default so big servers
+      // encode at full speed without SIGSTOP pauses.
+      const cap=config.leadCapSeconds();
+      if(cap>0){
+        job.measure=async()=>{
+          try{
+            const names=await fsp.readdir(path.join(job.dir,rungDirs[0]));
+            let done=0;
+            for(const n of names) if(/^index\d+\.ts$/.test(n)) done++;
+            const encoded=done*hlsTime;
+            const played=job.position ? Math.max(0,(Number(job.position.seconds)||0)-(job.offset||0)) : 0;
+            return Math.max(0,encoded-played);
+          }catch{return null;}
+        };
+        const throttler=setInterval(()=>{
+          const proc=job.proc;
+          if(job.stopped || !proc || proc.exitCode!==null || !job.ready) return;
+          const now=Date.now();
+          if(proc.pid===undefined) return;
+          if(job.paused && now-job.pausedAt>30000){try{process.kill(proc.pid,'SIGCONT');}catch{}job.paused=false;job.pausedAt=0;return;}
+          job.measure?.().then(seconds=>{
+            if(job.stopped || seconds===null) return;
+            if(!job.paused && seconds>cap){try{process.kill(proc.pid,'SIGSTOP');job.paused=true;job.pausedAt=Date.now();}catch{}}
+            else if(job.paused && seconds<cap/2){try{process.kill(proc.pid,'SIGCONT');job.paused=false;job.pausedAt=0;}catch{}}
+          }).catch(()=>{});
+        },1000);throttler.unref();job.throttler=throttler;
+      }
       // Ready means "there is something complete to play", not "a playlist
       // exists". Starting on a playlist with no finished segment is what makes a
       // player show an error and restart -- and restarting is the "seek back to
@@ -365,14 +339,9 @@ function createTranscoder({open, executable, tmpdir=os.tmpdir(), idleMs=config.i
       const deadline=Date.now()+(seekOffset ? Math.max(startupMs,180000+Math.ceil(seekOffset*1000)) : startupMs);
       while(Date.now()<deadline && !job.stopped){
         if(job.error)throw Error(job.error);
-        // Only the first rung has to be ready. Requiring every rung meant the
-        // default 240p viewer waited for a 360p encode it never downloads, and
-        // both encoders competed for the same cores from the first frame. A 360p
-        // viewer is served by the master playlist, which lists a rung once it has
-        // a segment (see read('master.m3u8')).
         const ready=await finishedSegments(job.dir,rungDirs[0]);
         if(ready>=1){job.ready=true;job.lastAccess=Date.now();job.rungs=rungDirs;job.firstSegmentMs=Date.now()-startedAt;return {id:job.id,url:`/transcode/${job.id}/master.m3u8`,duration:job.gate.duration || null,offset:seekOffset,rungs:rungDirs};}
-        await interval(200);
+        await interval(50);
       }
       throw Error(job.error || 'Transcode did not start in time');
     }catch(err){await stop(job);if(job.dir)await fsp.rm(job.dir,{recursive:true,force:true}).catch(()=>{});if(err.code==='ENOSPC'||err.code==='EDQUOT')throw Error('Temporary filesystem is full or its quota has been exceeded');throw err;}finally{requestSignal?.removeEventListener('abort',onDisconnect);}
@@ -404,7 +373,7 @@ function createTranscoder({open, executable, tmpdir=os.tmpdir(), idleMs=config.i
       if(failure.expires<Date.now()){failures.delete(id);return null;}
       return {active:false,error:failure.error,ahead:0};
     }
-    const rungs=job.rungs || ['240','360'];
+    const rungs=job.rungs || config.ladder();
     const counts={};
     for(const rung of rungs){
       try{
@@ -432,12 +401,13 @@ function createTranscoder({open, executable, tmpdir=os.tmpdir(), idleMs=config.i
     // The verdict is decided here, not inferred by the player: `canPlay` means
     // there is enough finished output to keep going, `resumeAt` gives the player
     // hysteresis so it does not toggle on the boundary.
-    const canPlay=ahead>=MIN_LEAD, resumeAt=ahead>=RESUME_LEAD;
+    const segTime=job.hlsTime || config.hlsTime();
+    const canPlay=ahead>=segTime, resumeAt=ahead>=segTime*3;
     return {active:true,error:null,encoded,ahead,canPlay,resumeAt,playing:played,position:played,rungs:counts,finished:job.proc?.exitCode===0,throttled:!!job.paused,firstSegmentMs:job.firstSegmentMs ?? null};
   }
   async function read(id,sid,part){const job=get(id,sid);if(!job)return null;
     if(part==='master.m3u8'){
-      const declared=job.rungs || ['240','360'];
+      const declared=job.rungs || config.ladder();
       // Only a rung with a finished segment is listed. Readiness now opens on the
       // first rung alone, so the second one may legitimately have nothing yet --
       // and advertising a variant whose playlist is empty makes a player pick it
