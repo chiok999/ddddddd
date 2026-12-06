@@ -60,7 +60,6 @@ const MONTHS = [
 const WINDOW_PAGES      = 20;   // restart the window well before the ~2,500-entry API cap
 const PAGE_CONCURRENCY  = 8;    // parallel page fetches per window (measured ~5.7× win)
 const DELTA_PAGE_CAP    = 40;   // bigger delta than this → just do a full walk
-const MEM_CACHE_TTL     = 15 * 60 * 1000;       // serve memory, refresh in background
 const SNAPSHOT_MAX_AGE  = 24 * 60 * 60 * 1000;  // snapshot older → full re-walk
 const paperSearch       = require('./search');
 // No cap by default (.paper always sent every paper). Set PAPER_MAX_SEND_MB
@@ -346,9 +345,9 @@ async function refreshVault() {
   return { files, source: 'full-walk' };
 }
 
-let _refreshing = null, _refreshCoolUntil = 0;
-// Single-flight refresh: concurrent callers (foreground query + boot timer)
-// join the same walk instead of doubling ~120 requests.
+let _refreshing = null;
+// Normal searches use the local index. Refresh only when no local index exists
+// or when the owner explicitly requests one.
 function refreshOnce() {
   if (!_refreshing) {
     _refreshing = refreshVault()
@@ -360,38 +359,21 @@ function refreshOnce() {
   }
   return _refreshing;
 }
-function backgroundRefresh() {
-  if (_refreshing || Date.now() < _refreshCoolUntil) return;
-  refreshOnce()
-    .then(({ files, source }) => {
-      log.debug(`Background refresh done (${source}, ${files.length} files)`);
-    })
-    .catch(e => {
-      console.warn('[paper] background refresh failed:', e.message);
-      _refreshCoolUntil = Date.now() + 60000; // don't hammer a failing API
-    });
-}
 
-// Serving path: memory → disk snapshot (instant + background refresh) → blocking walk.
+// Serving path: memory → disk snapshot → blocking refresh only when no cache exists.
 async function ensureVault() {
-  if (_vault && Date.now() - _vault.fetchedAt < MEM_CACHE_TTL) return _vault.files;
-  if (!_vault) {
-    const snap = loadSnapshot();
-    if (snap) {
-      indexVault(snap.files, 'snapshot');
-      backgroundRefresh();
-      return _vault.files;
-    }
-    await refreshOnce(); // true cold start: first run ever (joins any in-flight walk)
+  if (_vault) return _vault.files;
+  const snap = loadSnapshot();
+  if (snap) {
+    indexVault(snap.files, 'snapshot');
     return _vault.files;
   }
-  backgroundRefresh(); // stale memory: serve it, refresh behind the scenes
+  await refreshOnce(); // no local index exists yet
   return _vault.files;
 }
 
 async function listAllFiles(useCache = true) {
   if (!useCache) {
-    _refreshCoolUntil = 0; // explicit refresh bypasses the failure cooldown
     await refreshOnce();
     return _vault.files;
   }
@@ -876,7 +858,6 @@ const refreshpapersCmd = {
     try {
       const status = await extra.status('🔄 Refreshing...');
       const t0 = Date.now();
-      _refreshCoolUntil = 0;
       const { files } = await refreshOnce();
       const secs = ((Date.now() - t0) / 1000).toFixed(0);
       return status.update(`✅ *${files.length.toLocaleString()}* papers (${secs}s)`);
@@ -909,12 +890,8 @@ module.exports = [
   refreshpapersCmd,
 ];
 
-// ─── BOOT PREFETCH ────────────────────────────────────────────────────────────
-// Index any on-disk snapshot instantly at load, then refresh in the background
-// shortly after boot so the first query usually hits warm data. The timer is
-// unref'd so it never holds the process (or tests) open by itself.
+// Load the local index synchronously so commands never wait on a background refresh.
 try {
   const bootSnap = loadSnapshot();
   if (bootSnap) indexVault(bootSnap.files, 'snapshot');
-} catch (_) { /* cold start proceeds on first query */ }
-setTimeout(() => backgroundRefresh(), 5000).unref();
+} catch (_) { /* a true cold start loads on the first paper query */ }
