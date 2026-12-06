@@ -29,6 +29,7 @@ const probe = (name, body) => {
 };
 probe('zz_syntax', 'module.exports = {');
 probe('zz_noexec', "module.exports = { name: 'zznoexec' };");
+probe('zz_partial', "module.exports = [{ name: 'zzpartial', execute() {} }, { name: 'zzbroken' }];");
 probe('zz_crash', "module.exports = { name: 'zzcrash', async execute() { global.__zzRuns = (global.__zzRuns || 0) + 1; throw new Error('boom'); } };");
 probe('zz_flaky', "module.exports = { name: 'zzflaky', async execute() { if (global.__zzFail) throw new Error('flaky'); } };");
 probe('zz_hang', "module.exports = { name: 'zzhang', timeoutMs: 40, execute(_sock, _msg, _args, extra) { globalThis.__zzAbortSignal = extra.signal; return new Promise(() => {}); } };");
@@ -156,6 +157,8 @@ test('a broken command folder is skipped and reported; every other command still
   assert.equal(state.zz_syntax.state, 'broken');
   assert.equal(state.zz_noexec.state, 'broken');
   assert.match(state.zz_noexec.reason, /execute/);
+  assert.equal(state.zz_partial.state, 'broken');
+  assert.equal(commands.has('zzpartial'), false, 'a late invalid export must not leave earlier triggers registered');
   for (const good of ['ping', 'menu', 'song', 'video', 'movie', 'series', 'paper', 'social', 'users', 'toggle', 'botmanage']) {
     assert.equal(state[good].state, 'ok', `${good} should load`);
   }

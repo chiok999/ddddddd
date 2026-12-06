@@ -93,18 +93,18 @@ test('.series refuses a season past the show\'s last season', async () => {
   assert.equal(reply, '❌ *Breaking Bad* has 5 seasons; there is no season 99.');
 });
 
-test('libsignal "Closing session" dumps (console.info) never reach the logs', () => {
+test('session-record diagnostics on console.info are suppressed without hiding normal logs', () => {
   const { installConsoleFilter } = bot('lib/safeLog.js');
-  const SessionRecord = require(path.join(ROOT, 'node_modules/libsignal/src/session_record.js'));
   const printed = [];
   const saved = { log: console.log, info: console.info, debug: console.debug, warn: console.warn, error: console.error };
   for (const m of Object.keys(saved)) console[m] = (...a) => printed.push(a.map(String).join(' '));
   try {
     installConsoleFilter(['closing session', 'opening session', 'sessionentry']);
-    const record = new SessionRecord();
-    const session = { indexInfo: { closed: -1, baseKey: Buffer.from('k') } };
-    record.closeSession(session);
-    record.openSession(session);
+    // Stable Baileys moved its Signal session store into a native core. Feed
+    // the same sensitive diagnostic shape through the console filter directly
+    // rather than coupling this logging regression to an obsolete JS file path.
+    console.info('Closing session', { indexInfo: { closed: -1, baseKey: Buffer.from('secret-key') } });
+    console.info('Opening session', { sessionEntry: { currentRatchet: 'sensitive-state' } });
     console.info('Bot is ready');
   } finally {
     Object.assign(console, saved);

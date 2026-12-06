@@ -1,5 +1,7 @@
 'use strict';
 
+const selections = require('../../lib/selections');
+
 // XJX's .video command: yt-search's first result, then the EliteProTech video
 // resolver (KnightBot followed by Keithsite) and direct Baileys URL delivery.
 const config = require('../../config');
@@ -9,7 +11,7 @@ const log = require('../../lib/logger')('video');
 async function execute(sock, msg, args, extra) {
   const chatId = extra?.from || msg?.key?.remoteJid;
   const input = (Array.isArray(args) ? args : []).join(' ').trim();
-  const reply = (text) => sock.sendMessage(chatId, { text }, { quoted: msg });
+  const reply = (text) => sock.sendMessage(chatId, { text }, selections.quoteOpts(msg));
   if (!input) return reply('🎬 Please provide a video name or YouTube URL.');
 
   try {

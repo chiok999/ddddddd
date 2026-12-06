@@ -322,10 +322,12 @@ test('sqlite backup snapshots the database and a fresh process restores it after
   const libPath = JSON.stringify(path.join(ROOT, 'lib/sqlite'));
   const seed = spawnSync(process.execPath, ['-e', `
     const sqlite = require(${libPath});
-    sqlite.open().prepare('INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)').run('marker', '"alive"', Date.now());
-    const backup = sqlite.createBackup();
-    if (!backup.ok) { console.error(backup.reason); process.exit(1); }
-    sqlite.close();
+    (async () => {
+      sqlite.open().prepare('INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)').run('marker', '"alive"', Date.now());
+      const backup = await sqlite.createBackup();
+      if (!backup.ok) { console.error(backup.reason); process.exitCode = 1; }
+      sqlite.close();
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
   `], { cwd: ROOT, encoding: 'utf8', env });
   assert.equal(seed.status, 0, seed.stderr);
   assert.ok(fs.existsSync(`${file}.backup`));

@@ -1,3 +1,5 @@
+const selections = require('../../lib/selections');
+
 const engine = require('../../lib/movies/adapter');
 const { sendStagedImage } = require('../../lib/downloads/stage');
 
@@ -44,7 +46,7 @@ module.exports = {
       const text = render(hits[0]);
       const poster = hits[0].poster;
       if (poster) {
-        return sendStagedImage(sock, extra.from, poster, { caption: text }, { quoted: msg })
+        return sendStagedImage(sock, extra.from, poster, { caption: text }, selections.quoteOpts(msg))
           .catch(() => extra.reply(text));
       }
       return extra.reply(text);

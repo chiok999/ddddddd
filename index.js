@@ -4,6 +4,7 @@
 
 // Keep .env, session/ and other cwd-relative runtime files with the bot even
 // when the entry point is started from the repository root or a panel script.
+const path = require('node:path');
 process.chdir(__dirname);
 
 // Baileys and the built-in SQLite store need a current Node runtime.
@@ -40,6 +41,24 @@ if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 13)) {
 // Production by default: skips the pino-pretty worker thread + dev overhead.
 // Override with NODE_ENV=development when debugging locally.
 process.env.NODE_ENV = process.env.NODE_ENV || 'production';
+
+// Refuse to open WhatsApp credentials if another live process is already using
+// this data directory. For multi-host deployments, keep this path on shared
+// storage or configure BOT_INSTANCE_LOCK_FILE to a shared lease location.
+let instanceLock = null;
+try {
+  const dbPath = path.resolve(String(process.env.BOT_DB || path.join(__dirname, 'database', 'bot.sqlite')));
+  const lockPath = process.env.BOT_INSTANCE_LOCK_FILE || path.join(path.dirname(dbPath), '.bot-instance.lock');
+  instanceLock = require('./lib/instanceLock').acquireInstanceLock({ filePath: lockPath });
+} catch (error) {
+  console.error(`❌ ${error?.code === 'BOT_INSTANCE_LOCKED' ? error.message : 'Could not acquire the bot instance lock; refusing to start.'}`);
+  process.exit(1);
+}
+const releaseInstanceLock = () => {
+  try { instanceLock?.release(); } catch (error) { console.warn(`Could not release bot instance lock: ${error?.message || error}`); }
+  instanceLock = null;
+};
+process.once('exit', releaseInstanceLock);
 
 // Database safety net, before anything else opens SQLite: if the live
 // database was lost or damaged (panel reinstall, overwritten file) and a
@@ -179,7 +198,6 @@ const createSuppressedLogger = (level = 'silent') => {
 
 
 const { createSessionManager } = require('./gateway/sessions/manager');
-const FALLBACK_VERSION = [2, 3000, 1033141466];
 let versionPromise = null;
 let cachedVersion = null;
 let versionValidUntil = 0;
@@ -198,29 +216,28 @@ function getWebVersion() {
   if (cachedVersion && Date.now() < versionValidUntil) return Promise.resolve(cachedVersion);
   if (!versionPromise) {
     const generation = versionGeneration;
-    versionPromise = new Promise((resolve) => {
-      let done = false;
-      const finish = (version, isFallback = false) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        // A lookup that was invalidated while in flight must not re-cache
-        // the stale value it was fetching.
-        if (generation === versionGeneration) {
-          cachedVersion = version;
-          // Retry failed lookups sooner, but coalesce simultaneous connections.
-          versionValidUntil = Date.now() + (isFallback ? 5 * 60_000 : 60 * 60_000);
-        }
-        if (versionPromise && generation === versionGeneration) versionPromise = null;
-        resolve(version);
-      };
-      const timer = setTimeout(() => finish(FALLBACK_VERSION, true), 8000);
+    const fetchVersion = typeof fetchLatestBaileysVersion === 'function' ? fetchLatestBaileysVersion : fetchLatestWaWebVersion;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('WhatsApp web version lookup timed out'), { code: 'WA_VERSION_UNAVAILABLE' })), 8000);
       timer.unref?.();
-      const fetchVersion = typeof fetchLatestBaileysVersion === 'function' ? fetchLatestBaileysVersion : fetchLatestWaWebVersion;
-      Promise.resolve().then(() => fetchVersion())
-        .then((result) => result?.version ? finish(result.version) : finish(FALLBACK_VERSION, true))
-        .catch(() => finish(FALLBACK_VERSION, true));
     });
+    versionPromise = Promise.race([Promise.resolve().then(() => fetchVersion()), timeout])
+      .then((result) => {
+        const version = result?.version;
+        if (!Array.isArray(version) || version.length !== 3 || version.some((part) => !Number.isSafeInteger(Number(part)) || Number(part) < 0)) {
+          throw Object.assign(new Error('WhatsApp web version lookup returned an invalid version'), { code: 'WA_VERSION_UNAVAILABLE' });
+        }
+        if (generation === versionGeneration) {
+          cachedVersion = version.map(Number);
+          versionValidUntil = Date.now() + 60 * 60_000;
+        }
+        return version.map(Number);
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        if (generation === versionGeneration) versionPromise = null;
+      });
   }
   return versionPromise;
 }
@@ -279,15 +296,22 @@ const memoryWatchdog = /^(0|false|no|off)$/i.test(String(process.env.MEMORY_WATC
 function tellOwner(text) {
   try {
     const accountSockets = require('./lib/accountSockets');
-    const sock = accountSockets.getOnline();
-    const me = sock?.user?.id;
-    if (!sock || !me) { console.warn(`Owner notice not sent (owner connection is offline): ${text}`); return; }
-    Promise.resolve(sock.sendMessage(jidNormalizedUser(me), { text })).catch((err) => console.warn(`Owner notice failed: ${err?.message || err}`));
+    const candidates = [accountSockets.getOnline(), ...accountSockets.list()].filter(Boolean);
+    const sock = candidates.find((candidate) => typeof candidate.sendMessage === 'function');
+    const ownerNumber = String(config.ownerNumber?.[0] || '').replace(/\D/g, '');
+    if (!sock || !ownerNumber) { console.warn(`Owner notice not sent (no available WhatsApp connection): ${text}`); return; }
+    const ownerJid = jidNormalizedUser(`${ownerNumber}@s.whatsapp.net`);
+    Promise.resolve(sock.sendMessage(ownerJid, { text })).catch((err) => console.warn(`Owner notice failed: ${err?.message || err}`));
   } catch (err) { console.warn(`Owner notice failed: ${err?.message || err}`); }
 }
 
 function onSessionEvent(event) {
   const n = event?.number;
+  if (event?.type === 'attention_required') {
+    const account = n ? `Linked +${n}` : 'The owner account';
+    tellOwner(`🛑 ${account} is parked and automatic reconnects have stopped. ${event.kind === 'conflict' ? 'Check that no other bot or deployment is using this login.' : 'WhatsApp rejected the saved session; do not restore older credentials blindly.'} After resolving the cause, run ${config.prefix}heal to reconnect.`);
+    return;
+  }
   if (!n) return;
   if (event.type === 'linked') {
     tellOwner(`✅ +${n} is linked. It stays connected until you send ${config.prefix}remove ${n}.`);
@@ -441,20 +465,24 @@ function shutdown(signal, exitCode = 0) {
   try { require('./lib/workers/pool').stopAll(); } catch { /* no workers */ }
   let finished = false;
   let timer;
-  const finish = (timedOut = false) => {
+  const finish = async (timedOut = false) => {
     if (finished) return;
     finished = true;
     if (timer) clearTimeout(timer);
     clearInterval(serviceLifetime);
     if (timedOut) console.warn('Shutdown timed out. Local files were preserved.');
-    // Last act: snapshot the database (credentials included) so the next
-    // start can restore from backup even if this stop was not clean.
-    try { require('./lib/sqlite').flushBackup(); } catch { /* non-fatal */ }
     try { require('./lib/sqlite').stopBackupScheduler(); } catch { /* non-fatal */ }
+    // Sockets have already been retired by lifecycle.shutdown(). Bound the
+    // final worker-thread snapshot so clean shutdown never hangs indefinitely.
+    try {
+      const result = await require('./lib/sqlite').flushBackup({ timeoutMs: 5000 });
+      if (!result.ok && result.reason !== 'no-database') console.warn(`Final database backup failed: ${result.reason}`);
+    } catch { /* non-fatal */ }
     try { require('./lib/telemetry').flushNow(); } catch { /* non-fatal */ }
+    releaseInstanceLock();
     process.exit(shutdownExitCode);
   };
-  timer = setTimeout(() => finish(true), 20_000);
+  timer = setTimeout(() => { void finish(true); }, 20_000);
   void lifecycle.shutdown().catch((err) => {
     console.warn('WhatsApp shutdown was incomplete.');
     // Normal Baileys noise filtering may suppress an entire error merely because
@@ -475,7 +503,7 @@ function shutdown(signal, exitCode = 0) {
       const reason = lower.includes('closing open session') ? 'closing open session; ' : lower.includes('closing session') ? 'closing session; ' : '';
       originalConsoleWarn.call(console, 'Shutdown detail:', `${label}; ${reason}sensitive session details omitted.`);
     }
-  }).finally(() => finish());
+  }).finally(() => { void finish(); });
 }
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -18,7 +18,7 @@ const authStore = require('../../lib/authStore');
 const TRANSIENT_CLOSE_CODES = new Set([408, 428, 500, 503, 504, 515]);
 const NUMBER_RE = /^\d{7,15}$/;
 const ATTEMPT_RE = /^[a-f0-9]{24}$/;
-const STORED_STATES = new Set(['pending', 'active', 'expired', 'logged_out']);
+const STORED_STATES = new Set(['pending', 'active', 'expired', 'logged_out', 'conflict_parked', 'bad_session_parked']);
 // Credentials that are missing or unreadable can never connect: stop and say so.
 const AUTH_FATAL = new Set(['AUTH_MISSING', 'AUTH_CORRUPT']);
 // Close kinds that are routine network/WhatsApp weather: quiet at debug level
@@ -213,7 +213,7 @@ function createSessionManager(opts) {
 
   // An account that should be connected: the owner (unless WhatsApp logged it
   // out) and every linked number that finished linking.
-  const isLive = (entry) => !entry.stopped && (entry === primary ? entry.status !== 'logged_out' : entry.status === 'active');
+  const isLive = (entry) => !entry.stopped && (entry === primary ? !['logged_out', 'conflict_parked', 'bad_session_parked'].includes(entry.status) : entry.status === 'active');
 
   // Periodic upkeep: (1) any account that is down with no reconnect pending is
   // restarted (nothing may stay offline silently); (2) if explicitly enabled,
@@ -264,13 +264,20 @@ function createSessionManager(opts) {
     const results = [];
     for (const entry of entries.values()) {
       if (signal?.aborted) throw signal.reason || new Error('operation aborted');
-      if (entry.stopped || (entry === primary ? entry.status === 'logged_out' : entry.status !== 'active')) continue;
+      const parked = ['conflict_parked', 'bad_session_parked'].includes(entry.status);
+      if (entry.stopped || (entry === primary ? entry.status === 'logged_out' : entry.status !== 'active' && !parked)) continue;
       const number = entry.number || primaryNumber();
       if (!number) continue;
       const role = entry.number ? 'linked' : 'owner';
       if (skip && entry.id === skip) { results.push({ number, role, result: 'skipped (this is the connection sending the reply; use .restart)' }); continue; }
       try {
-        if (!entry.connected) { await waitWithAbort(forceReconnect(entry), signal); results.push({ number, role, result: 'was offline, reconnecting' }); continue; }
+        if (parked) {
+          resetDisconnectCounters(entry.disconnectCounters);
+          saveDisconnectCounters(entry);
+          entry.fatalReason = '';
+          if (entry.number) mark(entry, 'active'); else entry.status = 'active';
+        }
+        if (!entry.connected) { await waitWithAbort(forceReconnect(entry), signal); results.push({ number, role, result: parked ? 'manually unparked and reconnecting' : 'was offline, reconnecting' }); continue; }
         if (all) { await waitWithAbort(forceReconnect(entry), signal); results.push({ number, role, result: 'reconnected' }); continue; }
         try { await waitWithAbort(probeSocket(entry.sock), signal); entry.lastProbeOkAt = Date.now(); }
         catch (probeError) {
@@ -414,6 +421,13 @@ function createSessionManager(opts) {
       replayDrain: createReplayDrain(opts.replayDrain || {}),
       jitter: 0.9 + Math.random() * 0.2,
     };
+    if (entry.disconnectCounters.conflictParked) {
+      entry.status = 'conflict_parked';
+      entry.fatalReason = 'repeated connection conflicts; manual review required';
+    } else if (entry.disconnectCounters.badSessionParked) {
+      entry.status = 'bad_session_parked';
+      entry.fatalReason = 'WhatsApp rejected the saved session; manual review required';
+    }
     entry.reconnector = createReconnector({
       baseMs: opts.reconnectBaseMs || 3000,
       maxMs: opts.reconnectMaxMs || 60_000,
@@ -508,7 +522,7 @@ function createSessionManager(opts) {
   }
 
   async function connect(entry) {
-    if (stopped || entry.stopped) return null;
+    if (stopped || entry.stopped || entry.status === 'conflict_parked' || entry.status === 'bad_session_parked') return null;
     if (entry.starting) return entry.starting;
     entry.starting = (async () => {
       if (entry.sock) {
@@ -662,7 +676,18 @@ function createSessionManager(opts) {
           if (plan.invalidateVersion) {
             try { (opts.invalidateVersion || opts.onVersionStale)?.(); } catch { /* version refresh is best effort */ }
           }
-          if (plan.fatal) {
+          if (plan.parked) {
+            entry.reconnector.stop();
+            const parkedState = plan.kind === 'conflict' ? 'conflict_parked' : 'bad_session_parked';
+            entry.fatalReason = plan.kind === 'conflict'
+              ? 'Repeated connection conflicts; check for another process using this login, then run .heal.'
+              : 'WhatsApp rejected this saved session; verify the login before running .heal.';
+            if (entry.number) mark(entry, parkedState);
+            else entry.status = parkedState;
+            settlePair(entry, Object.assign(new Error('This login needs manual review before it can reconnect.'), { statusCode: 409 }));
+            emit({ type: 'attention_required', number: entry.number, kind: plan.kind, reason: entry.fatalReason });
+            log.error(`${entry.number ? `Linked +${entry.number}` : 'Owner account'} parked after repeated ${plan.kind === 'conflict' ? 'connection conflicts' : 'bad-session responses'}; automatic retries stopped.`);
+          } else if (plan.fatal) {
             entry.reconnector.stop();
             entry.fatalReason = plan.kind === 'forbidden'
               ? 'WhatsApp refused this account (403) three times; the number may be banned'
@@ -911,7 +936,7 @@ function createSessionManager(opts) {
   }
 
   async function reconnectAll() {
-    await Promise.all([...entries.values()].filter((e) => !e.stopped && (e === primary ? e.status !== 'logged_out' : e.status === 'active')).map(async (entry) => {
+    await Promise.all([...entries.values()].filter((e) => !e.stopped && (e === primary ? !['logged_out', 'conflict_parked', 'bad_session_parked'].includes(e.status) : e.status === 'active')).map(async (entry) => {
       entry.reconnector.reset();
       await startEntry(entry);
     }));

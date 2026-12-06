@@ -1,3 +1,5 @@
+const selections = require('../../lib/selections');
+
 /**
  * ZaFar Bot — Past Papers v6.2 (Drime Cloud storage)
  *
@@ -791,7 +793,7 @@ const paperCmd = {
                 fileName: job.file.name,
                 mimetype: 'application/pdf',
                 ...(caption ? { caption } : {}),
-              }, { quoted: msg });
+              }, selections.quoteOpts(msg));
 
               sentIds.push(job.file.id);
               telemetry.recordDownloadSuccess('paper');

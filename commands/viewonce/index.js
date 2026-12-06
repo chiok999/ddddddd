@@ -1,3 +1,5 @@
+const selections = require('../../lib/selections');
+
 /**
  * ViewOnce Command - Reveal view-once messages
  */
@@ -6,7 +8,7 @@ const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const fs = require('fs');
 const path = require('path');
 const { pipeline } = require('stream/promises');
-const { getTempDir, deleteTempFile } = require('../../lib/tempManager');
+const { getTempDir, deleteTempFile, holdTemp } = require('../../lib/tempManager');
 
 module.exports = {
   name: 'viewonce',
@@ -31,7 +33,7 @@ module.exports = {
         return await sock.sendMessage(
           chatId,
           { text: 'Reply to a view-once message.' },
-          { quoted: msg }
+          selections.quoteOpts(msg)
         );
       }
 
@@ -51,7 +53,7 @@ module.exports = {
         return await sock.sendMessage(
           chatId,
           { text: '❌ This is not a view-once message!' },
-          { quoted: msg }
+          selections.quoteOpts(msg)
         );
       }
 
@@ -94,7 +96,7 @@ module.exports = {
         return await sock.sendMessage(
           chatId,
           { text: '❌ Unsupported view-once message type.' },
-          { quoted: msg }
+          selections.quoteOpts(msg)
         );
       }
 
@@ -113,28 +115,33 @@ module.exports = {
       // Stream the media to a temp file instead of growing a Buffer chunk by
       // chunk (which copied the whole video on every chunk). Baileys then
       // streams the file back out from disk.
-      const ext = downloadType === 'image' ? 'jpg' : downloadType === 'video' ? 'mp4' : 'audio';
+      const sourceMime = actualMsg[mtype]?.mimetype || '';
+      const audioExt = /ogg|opus/i.test(sourceMime) ? 'ogg'
+        : /mpeg|mp3/i.test(sourceMime) ? 'mp3'
+          : /wav/i.test(sourceMime) ? 'wav' : 'm4a';
+      const ext = downloadType === 'image' ? 'jpg' : downloadType === 'video' ? 'mp4' : audioExt;
       const tempFile = path.join(getTempDir(), `viewonce_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}.${ext}`);
+      const releaseTemp = holdTemp(path.basename(tempFile));
       try {
         await pipeline(mediaStream, fs.createWriteStream(tempFile));
 
         const caption = actualMsg[mtype]?.caption || '';
 
         if (/video/.test(mtype)) {
-          await sock.sendMessage(chatId, { video: { url: tempFile }, caption, mimetype: 'video/mp4' }, { quoted: msg });
+          await sock.sendMessage(chatId, { video: { url: tempFile }, caption, mimetype: 'video/mp4' }, selections.quoteOpts(msg));
         } else if (/image/.test(mtype)) {
-          await sock.sendMessage(chatId, { image: { url: tempFile }, caption, mimetype: 'image/jpeg' }, { quoted: msg });
+          await sock.sendMessage(chatId, { image: { url: tempFile }, caption, mimetype: 'image/jpeg' }, selections.quoteOpts(msg));
         } else if (/audio/.test(mtype)) {
           // Keep the original codec: forcing ptt on non-Opus audio breaks playback.
-          const srcMime = actualMsg[mtype]?.mimetype || '';
-          const isOpus = /ogg|opus/i.test(srcMime);
+          const isOpus = /ogg|opus/i.test(sourceMime);
           await sock.sendMessage(chatId, {
             audio: { url: tempFile },
             ptt: isOpus,
-            mimetype: isOpus ? 'audio/ogg; codecs=opus' : (srcMime || 'audio/mp4'),
-          }, { quoted: msg });
+            mimetype: isOpus ? 'audio/ogg; codecs=opus' : (sourceMime || 'audio/mp4'),
+          }, selections.quoteOpts(msg));
         }
       } finally {
+        releaseTemp();
         deleteTempFile(tempFile);
       }
     } catch (error) {
@@ -144,7 +151,7 @@ module.exports = {
         {
           text: '❌ Could not unlock that view-once message. Ask the sender to resend it and try again.'
         },
-        { quoted: msg }
+        selections.quoteOpts(msg)
       );
     }
   }

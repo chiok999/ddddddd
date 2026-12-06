@@ -173,14 +173,18 @@ function createDramaBox({
       const data = await get('/get-allepisodes', { bookId: id });
       const list = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : null;
       if (!list || !list.length) throw fail('NOT_FOUND', 'DramaBox returned no episodes');
-      const mapped = list
-        .filter((ch) => ch && Array.isArray(ch.cdnList))
-        .map((ch, i) => ({
-          index: Number.isInteger(ch.chapterIndex) ? ch.chapterIndex : i,
-          name: cleanText(ch.chapterName, 60) || `Episode ${i + 1}`,
-          chapter: ch,
-        }))
-        .sort((a, b) => a.index - b.index);
+      const playable = list.filter((ch) => ch && Array.isArray(ch.cdnList));
+      const rawIndices = playable.map((ch) => ch.chapterIndex).filter(Number.isInteger);
+      const zeroBased = rawIndices.length > 0 && Math.min(...rawIndices) === 0;
+      const mapped = playable.map((ch, i) => {
+        const index = Number.isInteger(ch.chapterIndex) ? ch.chapterIndex : i;
+        const name = cleanText(ch.chapterName, 60) || '';
+        const namedEpisode = /\b(?:episode|ep)\s*[-#:]?\s*(\d+)\b/i.exec(name);
+        const episode = namedEpisode ? Number(namedEpisode[1]) : Number.isInteger(ch.chapterIndex)
+          ? index + (zeroBased ? 1 : 0)
+          : i + 1;
+        return { index, episode, name: name || `Episode ${episode}`, chapter: ch };
+      }).sort((a, b) => a.index - b.index);
       if (!mapped.length) throw fail('NOT_FOUND', 'DramaBox returned no playable episodes');
       episodeCache.set(id, { at: now(), episodes: mapped });
       while (episodeCache.size > CACHE_MAX) episodeCache.delete(episodeCache.keys().next().value);
@@ -194,7 +198,7 @@ function createDramaBox({
   async function getDramaBoxStream(bookId, episode = 1) {
     const params = validateRequest(bookId, episode);
     const list = await episodes(params.bookId);
-    const entry = list[params.episode - 1];
+    const entry = list.find((candidate) => candidate.episode === params.episode);
     if (!entry) throw fail('NO_EPISODE', `this drama has ${list.length} episodes`, { total: list.length });
     const video = pickVideo(entry.chapter);
     if (!video) throw fail('NO_STREAM', 'DramaBox returned no stream link');
