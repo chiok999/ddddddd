@@ -29,7 +29,7 @@ test('publicFetch blocks private redirect hops and strips credentials on cross-o
   try {
     const res = await publicFetch('https://api.example.org/start', {
       headers: { authorization: 'secret', cookie: 'session=secret' },
-    });
+    }, global.fetch);
     assert.equal(await res.text(), 'ok');
     assert.equal(calls.length, 2);
     assert.equal(calls[1].headers.get('authorization'), null);
@@ -40,7 +40,7 @@ test('publicFetch blocks private redirect hops and strips credentials on cross-o
       calls.push('request');
       return new Response('', { status: 302, headers: { location: 'http://127.0.0.1/admin' } });
     };
-    await assert.rejects(publicFetch('https://public.example.org/redirect'), { code: 'UNSAFE_SOURCE' });
+    await assert.rejects(publicFetch('https://public.example.org/redirect', {}, global.fetch), { code: 'UNSAFE_SOURCE' });
     assert.equal(calls.length, 1);
   } finally { global.fetch = originalFetch; }
 });
