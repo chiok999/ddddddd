@@ -21,6 +21,12 @@ const { getTempDir, createTempFilePath, deleteTempFile, holdTemp } = require('..
 const { safeErrorMessage } = require('../../lib/userErrors');
 const log = require('../../lib/logger')('kisskh');
 
+function logFailure(context, title, error) {
+  const line = `${title} · ${context} · ${error?.code || 'FAIL'} · ${error?.message || 'request failed'}`;
+  if (['KISSKH_DOWN', 'KISSKH_HTTP'].includes(error?.code)) log.warn(line);
+  else log.error(line);
+}
+
 const MAX_EPISODES = 6;
 const EPISODE_RX = /^ep?(\d{1,4})(?:-(\d{1,4}))?$/i;
 const MOVIES = () => config.movies || {};
@@ -135,7 +141,7 @@ async function start(sock, msg, extra, pick, job) {
   try {
     show = await kisskh.details(pick.id);
   } catch (e) {
-    log.error(`${pick.title} · details · ${e.code || 'FAIL'} · ${e.message}`);
+    logFailure('details', pick.title, e);
     await react('❌');
     return say(safeErrorMessage(e, { isOwner: Boolean(extra?.isOwner), fallback: '❌ KissKh is not responding right now. Try again shortly.' }));
   }
@@ -164,7 +170,7 @@ async function start(sock, msg, extra, pick, job) {
       require('../../lib/telemetry').recordDownloadSuccess('kisskh');
     } catch (e) {
       require('../../lib/telemetry').recordFailure('kisskh');
-      log.error(`${show.title} E${ep.number} · ${e.code || 'FAIL'} · ${e.message}`);
+      logFailure(`E${ep.number}`, show.title, e);
       failed.push({ ep, e });
     }
   }
@@ -224,7 +230,7 @@ module.exports = {
       if (matches.length === 1) return start(sock, msg, extra, matches[0], job);
       return offerChoices(sock, msg, extra, matches, job);
     } catch (e) {
-      log.error(`${job.title} · search · ${e.code || 'FAIL'} · ${e.message}`);
+      logFailure('search', job.title, e);
       if (e.code === 'KISSKH_DOWN') return extra.reply('❌ KissKh is blocking or not answering this server right now. Try again later.');
       return extra.reply(safeErrorMessage(e, { isOwner: Boolean(extra?.isOwner), fallback: '❌ KissKh search failed. Try again shortly.' }));
     }
