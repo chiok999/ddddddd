@@ -30,8 +30,11 @@ const diskStage = (log = []) => (urls, options, send) => withStagedMedia(urls, {
   ...options,
   fetchFile: async (url, dest) => {
     log.push(url);
-    fs.writeFileSync(dest, Buffer.alloc(20000, 1));
-    return { file: dest, bytes: 20000 };
+    const bytes = Buffer.alloc(20000, 1);
+    if (dest.endsWith('.mp3')) bytes.write('ID3', 0, 'ascii');
+    else if (dest.endsWith('.mp4')) { bytes.write('ftyp', 4, 'ascii'); bytes.write('avc1', 8, 'ascii'); }
+    fs.writeFileSync(dest, bytes);
+    return { file: dest, bytes: bytes.length };
   },
 }, send);
 const tempFiles = () => {

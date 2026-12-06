@@ -30,6 +30,7 @@ const runFfmpeg = (args) => new Promise((resolve, reject) => {
 });
 
 module.exports = {
+  worker: true,
   name: 'sticker',
   aliases: ['s', 'stiker', 'stc'],
   description: 'Convert image or video to sticker (auto compression)',

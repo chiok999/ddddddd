@@ -243,25 +243,50 @@ function createSessionManager(opts) {
     await forceReconnect(due);
   }
 
+  function waitWithAbort(promise, signal) {
+    if (!signal) return Promise.resolve(promise);
+    if (signal.aborted) return Promise.reject(signal.reason || new Error('operation aborted'));
+    return new Promise((resolve, reject) => {
+      const cleanup = () => signal.removeEventListener('abort', onAbort);
+      const onAbort = () => { cleanup(); reject(signal.reason || new Error('operation aborted')); };
+      signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve(promise).then(
+        (value) => { cleanup(); resolve(value); },
+        (error) => { cleanup(); reject(error); },
+      );
+    });
+  }
+
   // Owner's `.heal`: reconnect every account that is down or does not answer
   // WhatsApp. `all` reconnects every account; `skip` leaves one session alone
   // (the one that is sending the reply).
-  async function heal({ all = false, skip = '' } = {}) {
+  async function heal({ all = false, skip = '', signal } = {}) {
     const results = [];
     for (const entry of entries.values()) {
+      if (signal?.aborted) throw signal.reason || new Error('operation aborted');
       if (entry.stopped || (entry === primary ? entry.status === 'logged_out' : entry.status !== 'active')) continue;
       const number = entry.number || primaryNumber();
       if (!number) continue;
       const role = entry.number ? 'linked' : 'owner';
       if (skip && entry.id === skip) { results.push({ number, role, result: 'skipped (this is the connection sending the reply; use .restart)' }); continue; }
       try {
-        if (!entry.connected) { await forceReconnect(entry); results.push({ number, role, result: 'was offline, reconnecting' }); continue; }
-        if (all) { await forceReconnect(entry); results.push({ number, role, result: 'reconnected' }); continue; }
-        try { await probeSocket(entry.sock); entry.lastProbeOkAt = Date.now(); }
-        catch { entry.connected = false; sockets.setOffline(entry.id, entry.sock); await forceReconnect(entry); results.push({ number, role, result: 'did not answer WhatsApp, reconnecting' }); continue; }
+        if (!entry.connected) { await waitWithAbort(forceReconnect(entry), signal); results.push({ number, role, result: 'was offline, reconnecting' }); continue; }
+        if (all) { await waitWithAbort(forceReconnect(entry), signal); results.push({ number, role, result: 'reconnected' }); continue; }
+        try { await waitWithAbort(probeSocket(entry.sock), signal); entry.lastProbeOkAt = Date.now(); }
+        catch (probeError) {
+          if (signal?.aborted) throw probeError;
+          entry.connected = false;
+          sockets.setOffline(entry.id, entry.sock);
+          await waitWithAbort(forceReconnect(entry), signal);
+          results.push({ number, role, result: 'did not answer WhatsApp, reconnecting' });
+          continue;
+        }
         const why = pauseReason(entry);
         results.push({ number, role, result: why ? `connected but paused: ${why}` : 'ok' });
-      } catch (err) { results.push({ number, role, result: `could not fix: ${err?.message || err}` }); }
+      } catch (err) {
+        if (signal?.aborted) throw signal.reason || err;
+        results.push({ number, role, result: `could not fix: ${err?.message || err}` });
+      }
     }
     notify();
     return results;

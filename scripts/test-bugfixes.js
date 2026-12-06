@@ -4,7 +4,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const ROOT = path.resolve(__dirname, '..');
+const fs = require('node:fs');
+const os = require('node:os');
+const { createBotFixture, clearHostConfig } = require('./test-sandbox');
+clearHostConfig();
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bugfixes-'));
+const ROOT = createBotFixture(temp);
+process.chdir(ROOT);
+test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const bot = (p) => require(path.join(ROOT, p));
 
 test('.menu media shows only the media section', async () => {
@@ -140,10 +147,9 @@ test('libsignal "Closing session" dumps (console.info) never reach the logs', ()
   test('KissKh retries 429/5xx like UDB, but not a Cloudflare 403', async () => {
     const kisskh = require('../lib/kisskh');
     const realFetch = global.fetch;
-    const reply = (status, body) => ({
-      ok: status === 200, status,
-      headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '0.01' : null) },
-      json: async () => body, text: async () => JSON.stringify(body),
+    const reply = (status, body) => new Response(body === undefined ? '' : JSON.stringify(body), {
+      status,
+      headers: { 'retry-after': '0.01', 'content-type': 'application/json' },
     });
     const drama = { id: 5, title: 'T', releaseDate: '2024-01-01', type: 'TVSeries', episodes: [{ id: 1, number: 1, sub: 0 }] };
     try {

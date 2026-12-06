@@ -6,6 +6,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { isPublicAddress, publicLookup, retryDelay, safeUrl, downloadPublicFile } = require('../lib/publicMediaDownload');
 const { createPublicHttp, credentialHeaders } = require('../lib/publicHttp');
+const { publicFetch } = require('../lib/publicFetch');
 
 const response = (status, body = Buffer.alloc(11000), headers = {}) => ({ status, data: Readable.from([body]), headers });
 const tempFile = (t) => {
@@ -15,6 +16,33 @@ const tempFile = (t) => {
 };
 const lookup = (fn, hostname, options = {}) => new Promise((resolve, reject) => {
   fn(hostname, options, (err, ...rows) => err ? reject(err) : resolve(rows));
+});
+
+test('publicFetch blocks private redirect hops and strips credentials on cross-origin redirects', async () => {
+  const originalFetch = global.fetch;
+  const calls = [];
+  global.fetch = async (url, options) => {
+    calls.push({ url: String(url), headers: options.headers });
+    if (calls.length === 1) return new Response('', { status: 302, headers: { location: 'https://cdn.example.org/next' } });
+    return new Response('ok', { status: 200 });
+  };
+  try {
+    const res = await publicFetch('https://api.example.org/start', {
+      headers: { authorization: 'secret', cookie: 'session=secret' },
+    });
+    assert.equal(await res.text(), 'ok');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].headers.get('authorization'), null);
+    assert.equal(calls[1].headers.get('cookie'), null);
+
+    calls.length = 0;
+    global.fetch = async () => {
+      calls.push('request');
+      return new Response('', { status: 302, headers: { location: 'http://127.0.0.1/admin' } });
+    };
+    await assert.rejects(publicFetch('https://public.example.org/redirect'), { code: 'UNSAFE_SOURCE' });
+    assert.equal(calls.length, 1);
+  } finally { global.fetch = originalFetch; }
 });
 
 test('public HTTP never inherits global credentials, headers or query parameters', async () => {
@@ -151,6 +179,17 @@ test('disabled downloads, partial replies, pages and oversized bodies are refuse
     await assert.rejects(downloadPublicFile('https://media.example.org/file', dest, { maxBytes: 20000, request: async () => res }), { code });
     assert.equal(fs.existsSync(dest), false);
   }
+});
+
+test('small cover images are accepted when the caller opts into a lower minimum size', async (t) => {
+  const dest = tempFile(t);
+  const image = Buffer.alloc(4096, 2);
+  const out = await downloadPublicFile('https://media.example.org/cover.jpg', dest, {
+    maxBytes: 20000, minBytes: 2048,
+    request: async () => response(200, image, { 'content-length': String(image.length), 'content-type': 'image/jpeg' }),
+  });
+  assert.equal(out.bytes, image.length);
+  assert.equal(fs.statSync(dest).size, image.length);
 });
 
 test('honors a short Retry-After once and never bypasses repeated or long rate limits', async (t) => {

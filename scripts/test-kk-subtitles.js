@@ -23,6 +23,53 @@ const command = require(path.join(root, 'commands/kisskh'));
 
 const srt = '1\n00:00:00,100 --> 00:00:01,900\nSubtitle fixture\n';
 
+test('KissKh follows UDB token inputs inside a restricted QuickJS sandbox', async () => {
+  const tokenSandbox = require(path.join(root, 'lib/kisskhToken'));
+  tokenSandbox._resetForTests();
+  const originalFetch = global.fetch;
+  const calls = [];
+  const source = `function _0x54b991(id, _unused, version, guid, platform, app) {
+    if (typeof process !== 'undefined' || typeof require !== 'undefined' || typeof fetch !== 'undefined') throw new Error('host globals leaked');
+    return 'fixture-' + id + '-' + guid + '-' + version + '-' + platform + '-' + app;
+  }`;
+  global.fetch = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.endsWith('/index.html')) return new Response('<script src="/assets/common.js"></script>', { status: 200 });
+    if (target.endsWith('/assets/common.js')) return new Response(source, { status: 200 });
+    if (target.includes('/api/DramaList/Episode/123.png?')) return new Response(JSON.stringify({ Video: 'https://cdn.example.test/video.m3u8' }), { status: 200 });
+    if (target.includes('/api/Sub/123?')) return new Response('[]', { status: 200 });
+    throw new Error(`unexpected KissKh request: ${target}`);
+  };
+  try {
+    const result = await kisskh.stream(123);
+    assert.equal(result.url, 'https://cdn.example.test/video.m3u8');
+    assert.equal(result.kind, 'hls');
+    assert.match(calls[2], /kkey=fixture-123-62f176f3bb1b5b8e70e39932ad34a0c7-2\.8\.10-4830201-kisskh/);
+    assert.equal(await kisskh.subtitle(123), null);
+    assert.ok(calls.some((url) => url.includes('/api/Sub/123?kkey=fixture-123-VgV52sWhwvBSf8BsM3BRY9weWiiCbtGp-2.8.10-4830201-kisskh')));
+    assert.equal(calls.filter((url) => url.endsWith('/assets/common.js')).length, 1);
+  } finally {
+    global.fetch = originalFetch;
+    tokenSandbox._resetForTests();
+  }
+});
+
+test('KissKh token scripts are interrupted after the sandbox deadline', async () => {
+  const tokenSandbox = require(path.join(root, 'lib/kisskhToken'));
+  tokenSandbox._resetForTests();
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => String(url).endsWith('/index.html')
+    ? new Response('<script src="/assets/common.js"></script>', { status: 200 })
+    : new Response('function _0x54b991(){ while(true) {} }', { status: 200 });
+  try {
+    await assert.rejects(kisskh.stream(123), { code: 'KISSKH_TOKEN_FAILED' });
+  } finally {
+    global.fetch = originalFetch;
+    tokenSandbox._resetForTests();
+  }
+});
+
 test('KissKh embeds the right subtitle for episodes and movies and falls back safely', async () => {
   const sample = path.join(temp, 'sample.mp4');
   execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=10', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', sample]);

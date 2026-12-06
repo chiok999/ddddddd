@@ -102,6 +102,7 @@ module.exports = [
     description: 'List allowed users',
     usage: '.listusers',
     ownerOnly: true,
+    adminOk: true,
     linkedOk: true,
     async execute(sock, msg, args, extra) {
       const wl = readAllowed();

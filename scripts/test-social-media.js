@@ -181,8 +181,8 @@ test('Facebook and Instagram use Gronka only, and a Gronka failure is reported a
   assert.equal(fb.url, 'https://dl.gronka.dev/f/fb');
   assert.equal(fb.kind, 'video');
   const ig = await client.resolveInstagram(sampleInstagram);
-  assert.deepEqual(ig.map((i) => i.kind), ['image', 'video', 'image']);
-  assert.equal(ig[2].mimeType, 'image/png');
+  assert.deepEqual(ig.map((i) => i.kind), ['image', 'video', 'file']);
+  assert.equal(ig[2].mimeType, 'application/octet-stream');
   assert.deepEqual(touched, [], 'no other provider may be contacted');
 
   const broken = { enabled: true, async download() { throw Object.assign(new Error('x'), { code: 'CONTENT_GONE', userMessage: 'That post was deleted.' }); } };

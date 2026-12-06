@@ -404,7 +404,7 @@ async function searchFiles(courseCode, moduleNumber, year) {
   return all.filter(f => {
     const upper = f.name.toUpperCase();
     if (!upper.includes(cc)) return false;
-    if (moduleNumber && !upper.includes(String(moduleNumber).toUpperCase())) return false;
+    if (moduleNumber && parsePaper(f.name).moduleNumber !== String(moduleNumber)) return false;
     if (year && !upper.includes(String(year))) return false;
     return true;
   });

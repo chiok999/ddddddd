@@ -2,8 +2,17 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const accountSockets = require('../lib/accountSockets');
-const commands = require('../commands/pair');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createBotFixture, clearHostConfig } = require('./test-sandbox');
+clearHostConfig();
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pair-command-'));
+const ROOT = createBotFixture(temp);
+process.chdir(ROOT);
+test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+const accountSockets = require(path.join(ROOT, 'lib/accountSockets'));
+const commands = require(path.join(ROOT, 'commands/pair'));
 
 const byName = Object.fromEntries(commands.map((c) => [c.name, c]));
 const sock = { sendMessage: async () => ({}) };

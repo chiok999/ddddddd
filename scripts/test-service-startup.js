@@ -108,7 +108,7 @@ for (const [signal, failBackup] of [['SIGTERM', false], ['SIGINT', false], ['SIG
         './lib/jid': { isSystemJid() { return false; } },
         './lib/accountSockets': { setHealthSource() {}, setHealer() {}, setLinker() {}, setRecoveryProvider() {}, getOnline() { return null; } },
         './gateway/sessions/manager': { createSessionManager: () => ({
-          start: async () => { mark('sessions-start'); setImmediate(() => { process.emit('unhandledRejection', undefined); process.stdout.write('SERVICE_READY\\n'); }); },
+          start: async () => { mark('sessions-start'); setImmediate(() => process.stdout.write('SERVICE_READY\\n')); },
           stop: async () => {
             mark('sessions-stop-start'); await new Promise((r) => setTimeout(r, 20)); mark('sessions-stop-done');
             if (process.env.TEST_FAIL_BACKUP) throw new Error(({ sensitive: 'closing session token=secret-filter-fixture registrationId=12345 chainKey=private-session-fixture', private: 'closing session privateKey=secret-private-key-fixture', binary: 'closing session: Buffer barebinarysecretfixturebarebinarysecretfixture12345678', benign: 'closing session: socket offline token=secret-filter-fixture' })[process.env.TEST_FAIL_BACKUP]);

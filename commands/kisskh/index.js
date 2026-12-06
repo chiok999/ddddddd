@@ -161,9 +161,9 @@ async function start(sock, msg, extra, pick, job) {
   for (const ep of wanted) {
     try {
       await jobQueue.runInLane('heavy', () => fetchEpisode(sock, msg, chatId, show, ep));
-      require('../../lib/telemetry').recordDownloadSuccess('movie');
+      require('../../lib/telemetry').recordDownloadSuccess('kisskh');
     } catch (e) {
-      require('../../lib/telemetry').recordFailure('movie');
+      require('../../lib/telemetry').recordFailure('kisskh');
       log.error(`${show.title} E${ep.number} · ${e.code || 'FAIL'} · ${e.message}`);
       failed.push({ ep, e });
     }

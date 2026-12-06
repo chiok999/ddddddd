@@ -93,6 +93,15 @@ test('download failures become a safe chat message and nothing is sent', async (
   assert.deepEqual(tempFiles(), []);
 });
 
+test('worker reservations can be mirrored into the parent disk budget', () => {
+  const id = `test-mirror-${process.pid}`;
+  const before = diskSpace.reservedMB();
+  diskSpace.setExternalReservation(id, { mb: 17, label: 'worker fixture' });
+  assert.ok(diskSpace.reservedMB() >= before + 17);
+  diskSpace.setExternalReservation(id, null);
+  assert.equal(diskSpace.reservedMB(), before);
+});
+
 test('files use cleanup-recognised names and the disk reservation is always released', async () => {
   const before = diskSpace.reservedMB();
   let name = '';
@@ -102,7 +111,7 @@ test('files use cleanup-recognised names and the disk reservation is always rele
     reservedDuring = diskSpace.reservedMB();
   });
   assert.match(name, /^ytv_\d{10,}_[a-z0-9]+\.mp4$/);
-  assert.ok(reservedDuring > before, 'space is reserved while the file is on disk');
+  assert.equal(reservedDuring, before, 'once fully downloaded, bytes are represented by disk usage rather than double-counted as a reservation');
   assert.equal(diskSpace.reservedMB(), before);
 
   await assert.rejects(withStagedMedia('https://a.example.com/x', { fetchFile: writer([]) }, async () => { throw new Error('boom'); }), /boom/);
