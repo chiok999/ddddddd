@@ -98,7 +98,7 @@ async function deliverEpisode(sock, msg, extra, { bookId, episode, title = '' })
       : error?.code === 'MEDIA_RATE_LIMIT' ? 'DramaBox is busy right now'
         : (error?.code === 'ENOSPC' || error?.code === 'EDQUOT') ? 'the server is out of disk space'
           : 'the download failed';
-    await reply(sock, msg, extra, `❌ Could not send episode ${stream.episode} (${why}).\n\nYou can still watch it here:\n${stream.url}`);
+    await reply(sock, msg, extra, `❌ Could not send episode ${stream.episode} (${why}). Please try again later.`);
   } finally {
     release();
     if (fs.existsSync(file)) deleteTempFile(file);

@@ -88,7 +88,7 @@ const forbiddenPatternsConsole = [
 
 // Covers console.info too: libsignal prints "Closing session: SessionEntry {...}"
 // (with private keys) through it.
-const { warn: originalConsoleWarn } = installConsoleFilter(forbiddenPatternsConsole);
+const { warn: originalConsoleWarn, error: originalConsoleError } = installConsoleFilter(forbiddenPatternsConsole);
 
 // Now safe to load libraries
 const pino = require('pino');
@@ -125,7 +125,6 @@ const createSuppressedLogger = (level = 'silent') => {
     'ephemeralkeypair',
     'indexinfo',
     'basekey',
-    'sessionentry',
     'ratchetkey'
   ];
 
@@ -150,21 +149,29 @@ const createSuppressedLogger = (level = 'silent') => {
         fatal: 5
       },
       // Redact sensitive fields
-      redact: ['registrationId', 'ephemeralKeyPair', 'rootKey', 'chainKey', 'baseKey']
+      redact: {
+        paths: ['registrationId', 'ephemeralKeyPair', 'rootKey', 'chainKey', 'baseKey',
+          '*.registrationId', '*.*.registrationId', '*.ephemeralKeyPair', '*.*.ephemeralKeyPair',
+          '*.rootKey', '*.*.rootKey', '*.chainKey', '*.*.chainKey', '*.baseKey', '*.*.baseKey',
+          '*.identityKey', '*.*.identityKey', '*.preKey', '*.*.preKey'],
+        censor: '[REDACTED]',
+      }
     });
   } catch (err) {
     // Fallback to basic pino without transport
     logger = pino({ level });
   }
 
-  // Wrap log methods to filter
-  const originalInfo = logger.info.bind(logger);
-  logger.info = (...args) => {
-    const msg = formatArgs(args);
-    if (!forbiddenPatterns.some(pattern => msg.includes(pattern))) {
-      originalInfo(...args);
-    }
-  };
+  // Filter and sanitize every emitted level, not only info. Pino field
+  // redaction remains a second layer for structured logs.
+  for (const method of ['info', 'warn', 'error', 'fatal']) {
+    if (typeof logger[method] !== 'function') continue;
+    const original = logger[method].bind(logger);
+    logger[method] = (...args) => {
+      const msg = formatArgs(args);
+      if (!forbiddenPatterns.some(pattern => msg.includes(pattern))) original(...args.map(safeText));
+    };
+  }
   logger.debug = () => { }; // Fully disable debug
   logger.trace = () => { }; // Fully disable trace
   return logger;
@@ -346,7 +353,9 @@ async function startService() {
   isBusy: () => {
     try {
       const q = require('./lib/jobQueue').stats();
-      return ((q.light?.active || 0) + (q.light?.queued || 0) + (q.heavy?.active || 0) + (q.heavy?.queued || 0)) > 0;
+      const workers = require('./lib/workers/pool').stats();
+      return ((q.light?.active || 0) + (q.light?.queued || 0) + (q.heavy?.active || 0) + (q.heavy?.queued || 0) +
+        (workers.running || 0) + (workers.waiting || 0)) > 0;
     } catch { return false; }
   },
   isSystemJid,
@@ -356,7 +365,11 @@ async function startService() {
     // Say "ready" once per account; later reconnects are routine and stay quiet.
     const who = String(sock?.__accountNumber || sock?.__sessionId || 'primary');
     if (!globalThis.__waOpened) globalThis.__waOpened = new Set();
-    if (!globalThis.__waOpened.has(who)) { globalThis.__waOpened.add(who); console.log('WhatsApp connection is ready.'); }
+    if (!globalThis.__waOpened.has(who)) {
+      globalThis.__waOpened.add(who);
+      while (globalThis.__waOpened.size > 64) globalThis.__waOpened.delete(globalThis.__waOpened.values().next().value);
+      console.log('WhatsApp connection is ready.');
+    }
     else require('./lib/logger')('sessions').debug('WhatsApp reconnected.');
   },
   onEvent: onSessionEvent,
@@ -415,7 +428,9 @@ const serviceLifetime = setInterval(() => {}, 24 * 60 * 60 * 1000);
 // Give accepted credential writes a chance to finish on a normal panel stop.
 // The local session files are never deleted.
 let shutdownRequested = false;
-function shutdown(signal) {
+let shutdownExitCode = 0;
+function shutdown(signal, exitCode = 0) {
+  shutdownExitCode = Math.max(shutdownExitCode, Number(exitCode) || 0);
   if (shutdownRequested) return;
   shutdownRequested = true;
   console.log(`Stopping WhatsApp service (${signal}).`);
@@ -437,7 +452,7 @@ function shutdown(signal) {
     try { require('./lib/sqlite').flushBackup(); } catch { /* non-fatal */ }
     try { require('./lib/sqlite').stopBackupScheduler(); } catch { /* non-fatal */ }
     try { require('./lib/telemetry').flushNow(); } catch { /* non-fatal */ }
-    process.exit(0);
+    process.exit(shutdownExitCode);
   };
   timer = setTimeout(() => finish(true), 20_000);
   void lifecycle.shutdown().catch((err) => {
@@ -465,38 +480,18 @@ function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 void lifecycle.start();
-// Handle process termination
-process.on('uncaughtException', (err) => {
-  // Handle ENOSPC errors gracefully without crashing
-  if (err?.code === 'ENOSPC' || err?.errno === -28 || err?.message?.includes('no space left on device')) {
-    console.error('⚠️ ENOSPC Error: No space left on device. Attempting cleanup...');
-    {
-      const { cleanupOldFiles } = require('./lib/cleanup');
-      cleanupOldFiles();
-      console.warn('⚠️ Cleanup completed. The service may need more disk space.');
-    }
-    return; // Don't crash, just log and continue
-  }
-  console.error('Uncaught Exception:', err);
-});
-process.on('unhandledRejection', (err) => {
-  // Handle ENOSPC errors gracefully
-  if (err?.code === 'ENOSPC' || err?.errno === -28 || err?.message?.includes('no space left on device')) {
-    console.warn('⚠️ ENOSPC Error in promise: No space left on device. Attempting cleanup...');
-    {
-      const { cleanupOldFiles } = require('./lib/cleanup');
-      cleanupOldFiles();
-      console.warn('⚠️ Cleanup completed. The service may need more disk space.');
-    }
-    return; // Don't crash, just log and continue
-  }
-
-  // Don't spam console with rate limit errors
-  if (err?.message?.includes('rate-overlimit')) {
-    console.warn('⚠️ Rate limit reached. Please slow down your requests.');
-    return;
-  }
-  console.error('Unhandled Rejection:', err);
-});
+// Fatal process errors leave Node in an undefined state. Flush orderly state and
+// exit so the panel supervisor can restart a clean process; never continue after
+// swallowing an uncaught exception or unhandled rejection.
+let fatalShutdownStarted = false;
+function fatalShutdown(label, error) {
+  const detail = safeText(error);
+  originalConsoleError.call(console, `${label}:`, detail.slice(0, 2000));
+  if (fatalShutdownStarted) return;
+  fatalShutdownStarted = true;
+  shutdown(label, 1);
+}
+process.on('uncaughtException', (err) => fatalShutdown('Uncaught exception', err));
+process.on('unhandledRejection', (err) => fatalShutdown('Unhandled rejection', err));
 
 module.exports = {};

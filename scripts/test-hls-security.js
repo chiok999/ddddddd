@@ -28,7 +28,8 @@ test('native HLS downloader refuses private hosts and private redirect hops', as
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
-  const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hls-ssrf-')), 'out.ts');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hls-ssrf-'));
+  const dest = path.join(tmp, 'out.ts');
   let hits = 0;
   const server = http.createServer((_req, res) => { hits++; res.end('#EXTM3U\n#EXT-X-ENDLIST'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -52,6 +53,7 @@ test('native HLS downloader refuses private hosts and private redirect hops', as
   } finally {
     global.fetch = originalFetch;
     await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
@@ -66,6 +68,6 @@ test('unsafe HLS candidates cannot return as unverified fallback links', async (
     await assert.rejects(resolver.resolve({ type: 'series', title: 'unsafe fixture' }, {
       season: 1, episode: 1, want: 720,
       exclude: registry.providers.filter(p => p.id !== 'moviebox').map(p => p.id),
-    }));
+    }), /no usable source/);
   } finally { provider.search = original; }
 });

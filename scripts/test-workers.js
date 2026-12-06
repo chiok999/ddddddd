@@ -158,7 +158,7 @@ test('extra requests wait for a free slot instead of starting unlimited processe
     while (fs.existsSync(flag)) await new Promise((r) => setTimeout(r, 20));
   `);
   const flags = ['a', 'b', 'c'].map((n) => path.join(ROOT, 'temp', `gate-${n}`));
-  const runs = ['a', 'b', 'c'].map((n) => pool.runCommand({ command: cmd, sock: fakeSock(), msg, args: [n], ctx }));
+  const runs = ['a', 'b', 'c'].map((n) => pool.runCommand({ command: cmd, sock: fakeSock(), msg, args: [n], ctx: { ...ctx, sender: `${n}@s.whatsapp.net` } }));
   assert.ok(await waitFor(() => fs.existsSync(flags[0]) && fs.existsSync(flags[1])));
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(fs.existsSync(flags[2]), false, 'third request waits');

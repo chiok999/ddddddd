@@ -61,11 +61,14 @@ function createSocialMedia({ logger = log, gronka = defaultGronka, stage = withS
       if (file.kind === 'audio' || file.type === 'audio') continue;
       const safe = safeMediaUrl(file.url);
       if (!safe) continue;
-      const image = file.type === 'image' || file.kind === 'file';
+      const isImage = file.type === 'image' || file.kind === 'image';
+      const isFile = file.type === 'file' || file.kind === 'file';
       const ext = (/\.(png|webp|jpe?g)(?:\?|$)/i.exec(file.filename || file.url) || [])[1] || '';
-      items.push(image
+      items.push(isImage
         ? { url: safe, kind: 'image', mimeType: /png/i.test(ext) ? 'image/png' : /webp/i.test(ext) ? 'image/webp' : 'image/jpeg' }
-        : { url: safe, kind: 'video', title: defaultGronka.titleFromFilename(file.filename || result.filename) });
+        : isFile
+          ? { url: safe, kind: 'file', title: file.filename || result.filename, mimeType: file.mimeType || 'application/octet-stream' }
+          : { url: safe, kind: 'video', title: defaultGronka.titleFromFilename(file.filename || result.filename) });
       if (items.length >= MAX_ITEMS) break;
     }
     if (!items.length) throw fail('NO_MEDIA', 'Gronka returned no safe media URL', { userMessage: 'The download service returned no file for that link.' });
@@ -99,13 +102,16 @@ function createSocialMedia({ logger = log, gronka = defaultGronka, stage = withS
       for (const item of items) {
         const caption = item.caption || '';
         const isVideo = item.kind === 'video';
+        const isFile = item.kind === 'file';
         try {
           // one file on disk at a time: download → send → delete
-          await stage(item.url, { kind: isVideo ? 'video' : 'image', label: platform || 'social' }, async (staged) => {
+          await stage(item.url, { kind: isVideo || isFile ? 'video' : 'image', label: platform || 'social' }, async (staged) => {
             const imageMime = staged.kind === 'image' ? staged.mime : (item.mimeType || 'image/jpeg');
             const body = isVideo
-              ? { video: { url: staged.file }, mimetype: 'video/mp4', ...(caption ? { caption } : {}) }
-              : { image: { url: staged.file }, mimetype: imageMime, ...(caption ? { caption } : {}) };
+              ? { video: { url: staged.file }, mimetype: staged.mime || 'video/mp4', ...(caption ? { caption } : {}) }
+              : isFile
+                ? { document: { url: staged.file }, mimetype: staged.mime || item.mimeType || 'application/octet-stream', fileName: item.title || 'download', ...(caption ? { caption } : {}) }
+                : { image: { url: staged.file }, mimetype: imageMime, ...(caption ? { caption } : {}) };
             await sock.sendMessage(chatId, body, { quoted: msg });
           });
           sent++;

@@ -34,6 +34,7 @@ const { readAllowed, isApprovedUser, isParentSession } = require('./users/access
 const CLAIM_TTL_MS = 10 * 60 * 1000;
 const MAX_CLAIMS = 5000;
 const claims = new Map(); // `${chat}:${id}` -> { at, session }
+let lastSweepAt = 0;
 
 const isGroupJid = (jid) => String(jid || '').endsWith('@g.us');
 
@@ -43,7 +44,8 @@ function ownIds(sock) {
 }
 
 function sweep(now) {
-  if (claims.size < MAX_CLAIMS / 2 && claims.size % 50 !== 0) return;
+  if (claims.size < MAX_CLAIMS / 2 && now - lastSweepAt < 30_000) return;
+  lastSweepAt = now;
   for (const [key, c] of claims) if (now - c.at > CLAIM_TTL_MS) claims.delete(key);
   while (claims.size > MAX_CLAIMS) claims.delete(claims.keys().next().value);
 }
@@ -69,7 +71,7 @@ function isOwnSender(sock, msg) {
 function claim(sock, msg, now = Date.now()) {
   const chat = msg?.key?.remoteJid;
   const id = msg?.key?.id;
-  if (!chat || !id) return true;
+  if (!chat || !id) return false;
   sweep(now);
   const key = `${chat}:${id}`;
   const session = accountSockets.sessionKey(sock);

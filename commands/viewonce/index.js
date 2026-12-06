@@ -12,6 +12,7 @@ module.exports = {
   name: 'viewonce',
   aliases: ['readvo', 'read', 'vv', 'readviewonce'],
   category: 'general',
+  ownerOnly: true,
   description: 'Reveal view-once messages (images/videos/audio)',
   usage: '.viewonce (reply to view-once message)',
   

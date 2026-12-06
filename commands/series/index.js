@@ -592,7 +592,9 @@ async function deliver(sock, msg, extra, meta, job) {
     }
   } else {
     const from = Math.max(1, job.from || 1);
-    const to = Math.min(job.to || from, from + limit - 1);
+    const requestedTo = job.to || from;
+    const to = Math.min(requestedTo, from + limit - 1);
+    if (requestedTo > to) await say(`ℹ️ Episode ranges are limited to ${limit} episodes per request; sending E${pad(from)}–E${pad(to)} of the requested range.`);
     for (let e = from; e <= to; e++) episodes.push(e);
 
     if (Array.isArray(guide) && guide.length) {

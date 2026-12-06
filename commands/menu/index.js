@@ -63,6 +63,7 @@ function buildGroups(prefix = '.', { isOwner = false } = {}) {
         [`${p}allow ${p}disallow ${p}listusers`, 'allowed users'],
         [`${p}on ${p}off`, 'enable/disable the service globally'],
         [`${p}restart ${p}status ${p}heal`, 'server'],
+        [`${p}sessionid [number]`, 'export a recovery file'],
       ],
     });
   }
@@ -109,7 +110,7 @@ module.exports = {
       const prefix = config.prefix || '.';
 
       const wanted = String(args[0] || '').toLowerCase();
-      const section = wanted in SECTION_ALIASES ? SECTION_ALIASES[wanted] : null;
+      const section = Object.hasOwn(SECTION_ALIASES, wanted) ? SECTION_ALIASES[wanted] : null;
       if (section === 'admin' && !isOwner) {
         return extra.reply(config.messages?.ownerOnly || '❌ This section is restricted.');
       }

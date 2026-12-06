@@ -84,7 +84,7 @@ module.exports = [
     async execute(sock, msg, args, extra) {
       await react(sock, msg, '🔄');
       const accounts = require('../../lib/accountSockets');
-      const rows = await accounts.heal({ all: /^all$/i.test(String(args?.[0] || '')), skip: accounts.sessionKey(sock) });
+      const rows = await accounts.heal({ all: /^all$/i.test(String(args?.[0] || '')), skip: accounts.sessionKey(sock), signal: extra.signal });
       await react(sock, msg, '✅');
       if (!rows.length) return extra.reply('ℹ️ No accounts to check.');
       const icon = (r) => (r === 'ok' ? '✅' : /paused/.test(r) ? '⛔' : '🔄');

@@ -18,7 +18,10 @@ const { reactToCommand, isOwner, isStrictOwner, buildExtra } = require('./ctx');
 
 // A command that never settles must not hold a chat forever; it counts as a
 // failure toward the circuit breaker. Commands may export their own timeoutMs.
-const DEFAULT_TIMEOUT_MS = Number(process.env.COMMAND_TIMEOUT_MS) || 30 * 60 * 1000;
+const configuredTimeout = Number(process.env.COMMAND_TIMEOUT_MS);
+const DEFAULT_TIMEOUT_MS = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+  ? Math.max(1000, Math.min(3 * 60 * 60 * 1000, configuredTimeout))
+  : 30 * 60 * 1000;
 
 // Load all commands
 const commands = loadCommands();
@@ -116,19 +119,27 @@ async function runCommand(sock, msg, name, args, { from, sender, senderIds, isGu
   // add the generic command reaction as a duplicate.
   if (!['song', 'video', 'dramabox'].includes(command.name)) await reactToCommand(sock, msg, from, command.name || invoked);
   telemetry.recordCommand(command.name || invoked);
-  const timeoutMs = Number(command.timeoutMs) || DEFAULT_TIMEOUT_MS;
+  const requestedTimeout = Number(command.timeoutMs);
+  const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
+    ? Math.max(1000, Math.min(3 * 60 * 60 * 1000, requestedTimeout))
+    : DEFAULT_TIMEOUT_MS;
   let timer;
   // Heavy commands (worker: true) run in a separate, short-lived process so a
   // big download or a crash can never freeze or take down the WhatsApp side.
   const ctx = { from, sender, senderIds, commandName: invoked };
-  const running = workerPool.shouldIsolate(command)
-    ? workerPool.runCommand({ command, sock, msg, args: args || [], ctx })
-    : command.execute(sock, msg, args || [], buildExtra(sock, msg, ctx));
+  const commandAbort = new AbortController();
+  const isolated = workerPool.shouldIsolate(command);
+  const running = isolated
+    ? require('../lib/jobQueue').runInLane('heavy', () => workerPool.runCommand({ command, sock, msg, args: args || [], ctx }))
+    : command.execute(sock, msg, args || [], buildExtra(sock, msg, { ...ctx, signal: commandAbort.signal }));
   try {
     await Promise.race([
       running,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error(`.${command.name || invoked} timed out`), { code: 'COMMAND_TIMEOUT' })), timeoutMs);
+        timer = setTimeout(() => {
+          commandAbort.abort(Object.assign(new Error('command timed out'), { code: 'COMMAND_TIMEOUT' }));
+          reject(Object.assign(new Error(`.${command.name || invoked} timed out`), { code: 'COMMAND_TIMEOUT' }));
+        }, timeoutMs);
       }),
     ]);
   } catch (error) {

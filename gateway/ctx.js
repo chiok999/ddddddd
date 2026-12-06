@@ -44,11 +44,12 @@ const isStrictOwner = (ids, sessionDir = null) => {
   });
 };
 
-const buildExtra = (sock, msg, { from, sender, senderIds, commandName = '' }) => ({
+const buildExtra = (sock, msg, { from, sender, senderIds, commandName = '', signal } = {}) => ({
   from,
   sender,
   senderIds,
   commandName,
+  signal,
   sessionId: accountSockets.sessionKey(sock),
   isOwner: isOwner(senderIds, sock.__sessionDir),
   reply: (text) => sock.sendMessage(from, { text }, selections.quoteOpts(msg)),
