@@ -1,3 +1,5 @@
+const selections = require('../../lib/selections');
+
 /**
  * Sticker Command
  * Image/video → WhatsApp sticker (auto-compressed) with pack metadata.
@@ -11,12 +13,15 @@ const path = require('path');
 const { execFile } = require('child_process');
 const crypto = require('crypto');
 const webp = require('node-webpmux');
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+const { pipeline } = require('node:stream/promises');
+const { Transform } = require('node:stream');
 const config = require('../../config');
 const getFfmpeg = require('../../lib/ffmpeg');
 const { getTempDir, deleteTempFile, holdTemp } = require('../../lib/tempManager');
 
-// Max file size: 50MB
+// Streaming input cap prevents huge replied documents from consuming worker RAM/disk.
+const MAX_INPUT_BYTES = 50 * 1024 * 1024;
 const MAX_ANIMATED_STICKER = 1000 * 1024; // WhatsApp rejects animated stickers over ~1 MB
 
 const runFfmpeg = (args) => new Promise((resolve, reject) => {
@@ -64,6 +69,11 @@ module.exports = {
     if (!mediaMessage) {
       return extra.reply('📎 Reply to an image or video with .sticker');
     }
+    const mediaKind = targetMessage.message?.imageMessage ? 'image'
+      : targetMessage.message?.videoMessage ? 'video'
+        : targetMessage.message?.documentMessage ? 'document' : 'sticker';
+    const declaredBytes = Number(mediaMessage.fileLength) || 0;
+    if (declaredBytes > MAX_INPUT_BYTES) return extra.reply('❌ Sticker source files must be 50 MB or smaller.');
 
     const tempDir = getTempDir();
     const timestamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -74,18 +84,20 @@ module.exports = {
     const releaseHolds = tempFiles.map(holdTemp);
 
     try {
-      const mediaBuffer = await downloadMediaMessage(
-        targetMessage,
-        'buffer',
-        {},
-        { logger: undefined, reuploadRequest: sock.updateMediaMessage },
-      );
-
-      if (!mediaBuffer || !mediaBuffer.length) {
-        return extra.reply('❌ Failed to download media. Please try again.');
-      }
-
-      fs.writeFileSync(tempInput, mediaBuffer);
+      let inputBytes = 0;
+      const source = await downloadContentFromMessage(mediaMessage, mediaKind);
+      const cap = new Transform({
+        transform(chunk, _encoding, callback) {
+          inputBytes += chunk.length;
+          if (inputBytes > MAX_INPUT_BYTES) {
+            callback(Object.assign(new Error('sticker source exceeds 50 MB'), { code: 'STICKER_INPUT_TOO_BIG' }));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      await pipeline(source, cap, fs.createWriteStream(tempInput, { flags: 'wx', mode: 0o600 }));
+      if (!inputBytes) return extra.reply('❌ Failed to download media. Please try again.');
 
       const isAnimated =
         mediaMessage.mimetype?.includes('gif') ||
@@ -102,7 +114,7 @@ module.exports = {
       let webpBuffer = fs.readFileSync(tempOutput);
 
       if (isAnimated && webpBuffer.length > MAX_ANIMATED_STICKER) {
-        const isLargeFile = mediaBuffer.length / 1024 > 5000;
+        const isLargeFile = inputBytes / 1024 > 5000;
         const fallbackArgs = isLargeFile
           ? ['-y', '-hide_banner', '-loglevel', 'error', '-i', tempInput, '-t', '2', '-vf', `${scale},fps=8`, '-c:v', 'libwebp', '-preset', 'default', '-loop', '0', '-vsync', '0', '-pix_fmt', 'yuva420p', '-quality', '30', '-compression_level', '6', '-b:v', '100k', tempOutput2]
           : ['-y', '-hide_banner', '-loglevel', 'error', '-i', tempInput, '-t', '3', '-vf', `${scale},fps=12`, '-c:v', 'libwebp', '-preset', 'default', '-loop', '0', '-vsync', '0', '-pix_fmt', 'yuva420p', '-quality', '45', '-compression_level', '6', '-b:v', '150k', tempOutput2];
@@ -136,13 +148,15 @@ module.exports = {
       img.exif = exif;
       const finalBuffer = await img.save(null);
 
-      await sock.sendMessage(extra.from, { sticker: finalBuffer }, { quoted: msg });
+      await sock.sendMessage(extra.from, { sticker: finalBuffer }, selections.quoteOpts(msg));
     } catch (error) {
       console.error('Sticker command error:', error);
       await extra.reply(
-        error.code === 'NO_FFMPEG' || /ENOENT/.test(error.message || '')
-          ? '❌ ffmpeg is not installed on this host — run `npm install` or install ffmpeg (Termux: `pkg install ffmpeg`).'
-          : '❌ Failed to create sticker. Make sure the media is valid.'
+        error.code === 'STICKER_INPUT_TOO_BIG'
+          ? '❌ Sticker source files must be 50 MB or smaller.'
+          : error.code === 'NO_FFMPEG' || /ENOENT/.test(error.message || '')
+            ? '❌ ffmpeg is not installed on this host — run `npm install` or install ffmpeg (Termux: `pkg install ffmpeg`).'
+            : '❌ Failed to create sticker. Make sure the media is valid.'
       );
     } finally {
       tempFiles.forEach(file => deleteTempFile(file));

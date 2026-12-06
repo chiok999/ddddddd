@@ -97,7 +97,7 @@ function createReconnector({
 
 /** Fresh per-account counters. A successful `open` resets all of them. */
 function createDisconnectCounters(source) {
-  const counters = { timeout408: 0, forbidden403: 0, server500: 0, conflict: 0, unavailable503: 0 };
+  const counters = { timeout408: 0, forbidden403: 0, server500: 0, conflict: 0, conflictStandDowns: 0, conflictParked: 0, badSessionParked: 0, unavailable503: 0 };
   if (source && typeof source === 'object') {
     for (const key of Object.keys(counters)) {
       const value = Math.floor(Number(source[key]));
@@ -144,12 +144,17 @@ function planDisconnect(counters, { statusCode, message = '', loggedOutCode = 40
   // Another instance holds this number (or WhatsApp says so in words). This
   // is explicitly not a logout, even when it arrives wearing a 401.
   if (code === 440 || code === 409 || (code === 401 && conflictText)) {
+    if (state.conflictParked) return { kind: 'conflict', fatal: false, parked: true, delayMs: null, invalidateVersion: false, standDown: false };
     state.conflict += 1;
     if (state.conflict >= 10) {
       state.conflict = 0;
-      // Break the fight: two instances replacing each other every minute
-      // keep both offline. A five-minute stand-down lets the other side win
-      // or go away.
+      state.conflictStandDowns = (Number(state.conflictStandDowns) || 0) + 1;
+      if (state.conflictStandDowns >= 3) {
+        state.conflictParked = 1;
+        return { kind: 'conflict', fatal: false, parked: true, delayMs: null, invalidateVersion: false, standDown: true };
+      }
+      // A short finite stand-down gives a competing process time to disappear;
+      // repeated stand-downs park the account rather than restarting the war.
       return { kind: 'conflict', fatal: false, delayMs: 300_000, invalidateVersion: false, standDown: true };
     }
     return { kind: 'conflict', fatal: false, delayMs: Math.min(8000 + state.conflict * 5000, 120_000), invalidateVersion: false, standDown: false };
@@ -190,14 +195,14 @@ function planDisconnect(counters, { statusCode, message = '', loggedOutCode = 40
   }
 
   if (code === 500) {
+    if (state.badSessionParked) return { kind: 'bad_session', fatal: false, parked: true, delayMs: null, invalidateVersion: false, standDown: false };
     state.server500 += 1;
-    if (state.server500 >= 3) {
-      state.server500 = 0;
-      // Persistent server errors are WhatsApp's problem, never a reason to
-      // touch verified credentials. Retry sooner, keep everything.
-      return { kind: 'server', fatal: false, delayMs: 8000, invalidateVersion: false, standDown: false };
+    const badSessionMessage = /bad[\s_-]*session|invalid[\s_-]*session|decrypt(?:ion)?|session.*(?:corrupt|invalid)/i.test(text);
+    if (badSessionMessage || state.server500 >= 3) {
+      state.badSessionParked = 1;
+      return { kind: 'bad_session', fatal: false, parked: true, delayMs: null, invalidateVersion: false, standDown: false };
     }
-    return { kind: 'server', fatal: false, delayMs: 10_000, invalidateVersion: false, standDown: false };
+    return { kind: 'bad_session', fatal: false, delayMs: 30_000, invalidateVersion: false, standDown: false };
   }
 
   // WhatsApp asked for a restart (515) or dropped the stream (428): come

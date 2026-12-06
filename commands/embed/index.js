@@ -1,5 +1,7 @@
 'use strict';
 
+const selections = require('../../lib/selections');
+
 /**
  * .embed — inspect a public embed/player link, or deliver its audio/video.
  *
@@ -29,7 +31,7 @@ module.exports = {
 
   async execute(sock, msg, args, extra) {
     const chatId = extra?.from || msg.key.remoteJid;
-    const say = (text) => sock.sendMessage(chatId, { text }, { quoted: msg });
+    const say = (text) => sock.sendMessage(chatId, { text }, selections.quoteOpts(msg));
 
     const rest = [];
     let kind = null;

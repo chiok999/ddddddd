@@ -78,6 +78,7 @@ for (const [signal, failBackup] of [['SIGTERM', false], ['SIGINT', false], ['SIG
     fs.mkdirSync(path.join(dir, 'gateway', 'sessions'), { recursive: true });
     fs.copyFileSync(path.join(root, 'gateway', 'sessions', 'startup.js'), path.join(dir, 'gateway', 'sessions', 'startup.js'));
     fs.copyFileSync(path.join(root, 'lib', 'safeLog.js'), path.join(dir, 'lib', 'safeLog.js'));
+    fs.copyFileSync(path.join(root, 'lib', 'instanceLock.js'), path.join(dir, 'lib', 'instanceLock.js'));
     fs.copyFileSync(path.join(root, 'index.js'), path.join(dir, 'index.js'));
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
     fs.writeFileSync(path.join(dir, 'preload.cjs'), `

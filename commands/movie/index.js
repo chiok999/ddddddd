@@ -21,11 +21,11 @@ const { minPlaySeconds, assertFullLength } = require('../../lib/movies/length');
 const logger = require('../../lib/logger');
 const log = logger('movie');
 
-const QUALITY_RX = /^(480|720|1080|2160|4k)$/i;
+const QUALITY_RX = /^(480|720|1080|2160)p?$|^4k$/i;
 const MOVIES = () => config.movies || {};
 
 const qualityOf = (token) => {
-  const t = String(token || '').toLowerCase();
+  const t = String(token || '').toLowerCase().replace(/p$/, '');
   if (t === '4k') return 2160;
   return Number(t);
 };

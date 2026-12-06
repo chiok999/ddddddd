@@ -1,5 +1,7 @@
 'use strict';
 
+const selections = require('../../lib/selections');
+
 /**
  * Public TikTok, Facebook and Instagram downloads for .tiktok, .fb and .instagram.
  *
@@ -112,7 +114,7 @@ function createSocialMedia({ logger = log, gronka = defaultGronka, stage = withS
               : isFile
                 ? { document: { url: staged.file }, mimetype: staged.mime || item.mimeType || 'application/octet-stream', fileName: item.title || 'download', ...(caption ? { caption } : {}) }
                 : { image: { url: staged.file }, mimetype: imageMime, ...(caption ? { caption } : {}) };
-            await sock.sendMessage(chatId, body, { quoted: msg });
+            await sock.sendMessage(chatId, body, selections.quoteOpts(msg));
           });
           sent++;
         } catch (error) {

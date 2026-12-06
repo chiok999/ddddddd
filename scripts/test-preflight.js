@@ -101,19 +101,16 @@ test('movie verification reads only a bounded prefix when a server ignores Range
     '',
   ].join('\n'), { mode: 0o755 });
   const oldPath = process.env.PATH;
+  const oldFetch = global.fetch;
   process.env.PATH = `${fakeBin}${path.delimiter}${oldPath}`;
   let closed = 0;
-  const server = http.createServer((_req, res) => {
-    res.on('close', () => { closed += 1; });
-    // Ignore Range and hold a much larger response open. A safe sniffer should
-    // consume the prefix and cancel, not buffer a potentially multi-GB movie.
-    res.writeHead(200, { 'Content-Type': 'video/mp4' });
-    const first = Buffer.alloc(64 * 1024, 1);
-    first.write('ftyp', 4, 'ascii');
-    res.write(first);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const url = `http://127.0.0.1:${server.address().port}/video`;
+  const first = Buffer.alloc(64 * 1024, 1);
+  first.write('ftyp', 4, 'ascii');
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(first); },
+    cancel() { closed += 1; },
+  }), { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+  const url = 'https://fixture.invalid/video';
   const bounded = async (promise) => {
     let timer;
     try {
@@ -130,8 +127,7 @@ test('movie verification reads only a bounded prefix when a server ignores Range
     assert.equal(probe.streams[0].height, 720);
   } finally {
     process.env.PATH = oldPath;
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    global.fetch = oldFetch;
   }
   assert.ok(closed >= 2, 'responses should be released after reading the prefix');
 });
@@ -143,10 +139,16 @@ test('independent provider requests to the same host start concurrently', async 
   const controls = [];
   global.fetch = async () => {
     active += 1; peak = Math.max(peak, active);
-    let done; const ready = new Promise((resolve) => { done = resolve; });
-    controls.push(done);
-    return { ok: true, status: 200, headers: { getSetCookie: () => [] },
-      async text() { await ready; active -= 1; return '{}'; } };
+    const body = new ReadableStream({
+      start(controller) {
+        controls.push(() => {
+          controller.enqueue(Buffer.from('{}'));
+          controller.close();
+          active -= 1;
+        });
+      },
+    });
+    return { ok: true, status: 200, headers: { getSetCookie: () => [], get: () => null }, body };
   };
   const requests = Array.from({ length: 8 }, (_, i) => req(`https://preflight-concurrent.example/${i}`,
     { retries: 0, coalesce: false, timeout: 5000 }));
@@ -155,9 +157,9 @@ test('independent provider requests to the same host start concurrently', async 
     assert.equal(controls.length, 8, 'requests must not wait for a host slot');
     assert.equal(peak, 8);
   } finally {
-    controls.forEach((resolve) => resolve());
-    await Promise.all(requests);
     global.fetch = oldFetch;
+    controls.forEach((resolve) => resolve());
+    await Promise.allSettled(requests);
   }
 });
 
@@ -225,7 +227,15 @@ test('provider cookies are not forwarded to another host on redirects', async ()
 });
 
 test('torrent episode selection never substitutes an explicitly different episode', async () => {
-  const { pickTorrentFile } = await import(pathToFileURL(path.join(ROOT, 'lib/movies/engine/media/torrent.js')).href);
+  const { pickTorrentFile, safeTorrentSource } = await import(pathToFileURL(path.join(ROOT, 'lib/movies/engine/media/torrent.js')).href);
+  const { magnet, validBtih } = await import(pathToFileURL(path.join(ROOT, 'lib/movies/engine/providers/torrent/_trackers.js')).href);
+  assert.equal(validBtih('0123456789abcdef0123456789abcdef01234567'), true);
+  assert.equal(validBtih('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'), true);
+  assert.equal(validBtih('not-a-real-hash'), false);
+  assert.equal(magnet('bad hash', 'Example'), null);
+  assert.equal(safeTorrentSource('/tmp/torrent-parts', 'movie.mkv'), path.join('/tmp/torrent-parts', 'movie.mkv'));
+  assert.equal(safeTorrentSource('/tmp/torrent-parts', '../escape.mkv'), null);
+  assert.equal(safeTorrentSource('/tmp/torrent-parts', '/etc/passwd'), null);
   const size = 100 * 1024 * 1024;
   const files = [
     { name: 'Show_S01E01.mkv', length: size },
@@ -457,55 +467,29 @@ test('ID3 reader handles UTF-16BE without mutating the supplied buffer', () => {
   assert.deepEqual(input, original);
 });
 
-test('ffmpeg HLS fallback keeps the selected quality with separate audio', { timeout: 30000 }, async (t) => {
-  const ffmpeg = require(path.join(ROOT, 'lib/ffmpeg'));
-  if (!ffmpeg.works()) return t.skip('ffmpeg unavailable');
-  const { probeMedia } = require(path.join(ROOT, 'lib/mediaTransfer'));
+test('native HLS fails closed on separate audio renditions instead of using an unguarded downloader', async () => {
   const { hlsToFile } = await import(pathToFileURL(path.join(ROOT, 'lib/movies/engine/media/download.js')).href);
-  const dir = path.join(TMP, 'hls-ffmpeg-fixture');
-  for (const child of ['high', 'low', 'audio']) fs.mkdirSync(path.join(dir, child), { recursive: true });
-  for (const [child, size] of [['high', '640x360'], ['low', '320x180']]) {
-    execFileSync(ffmpeg(), [
-      '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=20:duration=2`,
-      '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod',
-      path.join(dir, child, 'index.m3u8'),
-    ]);
-  }
-  execFileSync(ffmpeg(), [
-    '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=523:duration=2',
-    '-vn', '-c:a', 'aac', '-b:a', '128k', '-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod',
-    path.join(dir, 'audio', 'index.m3u8'),
-  ]);
   const hits = [];
   const server = http.createServer((req, res) => {
     hits.push(req.url);
     if (req.url === '/master') return res.end([
       '#EXTM3U',
       '#EXT-X-MEDIA:GROUP-ID="aud",TYPE=AUDIO,NAME="English",DEFAULT=YES,AUTOSELECT=YES,URI="/audio/index.m3u8"',
-      '#EXT-X-STREAM-INF:AUDIO="aud",BANDWIDTH=5000000,RESOLUTION=1920x1080',
-      '/high/index.m3u8',
       '#EXT-X-STREAM-INF:AUDIO="aud",BANDWIDTH=2000000,RESOLUTION=1280x720',
-      '/low/index.m3u8',
+      '/video/index.m3u8',
     ].join('\n'));
-    const file = path.join(dir, req.url.replace(/^\/+/, ''));
-    if (fs.existsSync(file) && fs.statSync(file).isFile()) return fs.createReadStream(file).pipe(res);
-    res.writeHead(404).end();
+    return res.writeHead(404).end();
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const oldMode = process.env.MOVIE_HLS_ENGINE;
-  process.env.MOVIE_HLS_ENGINE = 'ffmpeg';
+  const dest = path.join(TMP, 'separate-audio-fail-closed.mp4');
   try {
-    const result = await hlsToFile(`http://127.0.0.1:${server.address().port}/master`, path.join(dir, 'result.mp4'), null, { maxHeight: 720 });
-    assert.equal(result.engine, 'ffmpeg');
-    assert.ok(hits.some((hit) => hit.startsWith('/low/')), `720p variant missing: ${hits}`);
-    assert.ok(hits.some((hit) => hit.startsWith('/audio/')), `audio missing: ${hits}`);
-    assert.ok(!hits.some((hit) => hit.startsWith('/high/')), `higher variant was downloaded: ${hits}`);
-    const media = await probeMedia(result.file);
-    assert.equal(media.hasVideo, true);
-    assert.equal(media.hasAudio, true);
+    await assert.rejects(
+      hlsToFile(`http://127.0.0.1:${server.address().port}/master`, dest, null, { maxHeight: 720, allowPrivateHosts: true }),
+      /separate audio.*ffmpeg/i,
+    );
+    assert.deepEqual(hits, ['/master'], 'must not fall back to an unguarded subprocess downloader');
+    assert.equal(fs.existsSync(dest), false);
   } finally {
-    if (oldMode === undefined) delete process.env.MOVIE_HLS_ENGINE;
-    else process.env.MOVIE_HLS_ENGINE = oldMode;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
@@ -520,24 +504,29 @@ test('movie verification and HTTP downloads agree at the configured byte boundar
   const payload = Buffer.alloc(sizes.between, 7);
   payload.write('ftyp', 4, 'ascii');
   const requests = [];
-  const server = http.createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
-    if (req.url === '/unknown') {
-      if (req.method === 'HEAD') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end();
-      return res.writeHead(200, { 'Content-Type': 'video/mp4', 'Transfer-Encoding': 'chunked' }).end(payload.subarray(0, 512));
+  const oldFetch = global.fetch;
+  global.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    const label = parsed.pathname.slice(1);
+    const method = String(options.method || 'GET').toUpperCase();
+    const headers = new Headers(options.headers || {});
+    requests.push(`${method} ${parsed.pathname}`);
+    if (label === 'unknown') {
+      if (method === 'HEAD') return new Response(null, { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+      return new Response(payload.subarray(0, 512), { status: 200, headers: { 'Content-Type': 'video/mp4' } });
     }
-    const size = sizes[req.url.slice(1)];
-    if (!size) return res.writeHead(404).end();
-    if (req.headers.range) {
-      return res.writeHead(206, {
-        'Content-Type': 'video/mp4', 'Content-Length': 512, 'Content-Range': `bytes 0-511/${size}`,
-      }).end(payload.subarray(0, 512));
+    const size = sizes[label];
+    if (!size) return new Response(null, { status: 404 });
+    if (headers.has('range')) {
+      return new Response(payload.subarray(0, 512), { status: 206, headers: {
+        'Content-Type': 'video/mp4', 'Content-Length': '512', 'Content-Range': `bytes 0-511/${size}`,
+      } });
     }
-    res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': size });
-    return res.end(req.method === 'HEAD' ? undefined : payload.subarray(0, size));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
+    return new Response(method === 'HEAD' ? null : payload.subarray(0, size), { status: 200, headers: {
+      'Content-Type': 'video/mp4', 'Content-Length': String(size),
+    } });
+  };
+  const base = 'https://fixture.invalid';
   try {
     for (const label of ['below', 'at']) {
       const result = await verify({ url: `${base}/${label}` });
@@ -560,8 +549,7 @@ test('movie verification and HTTP downloads agree at the configured byte boundar
     assert.equal((await verify({ url: `${base}/unknown`, sizeMB: cap / mb })).verified, true);
     await assert.rejects(verify({ url: `${base}/unknown`, sizeMB: (cap + 1) / mb }), /too big/i);
   } finally {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    global.fetch = oldFetch;
   }
 });
 
@@ -627,10 +615,10 @@ test('verification and HTTP downloads round a fractional byte cap identically', 
     };
     const at = ${JSON.stringify(path.join(TMP, 'fraction-at.mp4'))};
     const above = ${JSON.stringify(path.join(TMP, 'fraction-above.mp4'))};
-    assert.equal((await verify({ url: 'http://fixture/at' })).verified, true);
-    assert.equal((await httpToFile('http://fixture/at', at)).bytes, cap);
-    await assert.rejects(verify({ url: 'http://fixture/above' }), /too big/i);
-    await assert.rejects(httpToFile('http://fixture/above', above), (err) => err.code === 'TOO_BIG');
+    assert.equal((await verify({ url: 'https://fixture.invalid/at' })).verified, true);
+    assert.equal((await httpToFile('https://fixture.invalid/at', at)).bytes, cap);
+    await assert.rejects(verify({ url: 'https://fixture.invalid/above' }), /too big/i);
+    await assert.rejects(httpToFile('https://fixture.invalid/above', above), (err) => err.code === 'TOO_BIG');
     assert.equal(fs.existsSync(above), false);
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', script], {
@@ -656,7 +644,7 @@ for (const chunked of [false, true]) {
     const dest = path.join(TMP, `oversize-${chunked}.mp4`);
     try {
       await assert.rejects(
-        httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest),
+        httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest, { allowPrivateHosts: true }),
         (err) => err.code === 'TOO_BIG',
       );
       assert.equal(requests, 1, 'oversized downloads must not retry via another engine');
@@ -680,7 +668,7 @@ test('movie HTTP cancellation stops immediately without retry or fallback', asyn
   const dest = path.join(TMP, 'cancelled.mp4');
   try {
     await assert.rejects(
-      httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest, { onAbort: () => true }),
+      httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest, { onAbort: () => true, allowPrivateHosts: true }),
       (err) => err.code === 'ABORTED',
     );
     assert.equal(requests, 1);
@@ -826,7 +814,7 @@ test('ffmpeg HLS enforces the output cap even if it finishes before its watchdog
   process.env.MOVIE_HLS_ENGINE = 'ffmpeg';
   const dest = path.join(dir, 'too-large.mp4');
   try {
-    await assert.rejects(hlsToFile(`http://127.0.0.1:${server.address().port}/index.m3u8`, dest), (err) => err.code === 'TOO_BIG');
+    await assert.rejects(hlsToFile(`http://127.0.0.1:${server.address().port}/index.m3u8`, dest, null, { allowPrivateHosts: true }), (err) => err.code === 'TOO_BIG');
     assert.equal(fs.existsSync(dest), false);
   } finally {
     if (oldMode === undefined) delete process.env.MOVIE_HLS_ENGINE;
@@ -902,21 +890,20 @@ test('ID3 reader supports BOM byte order, Latin-1 and truncated frames', (t) => 
 });
 
 test('shared streaming downloader removes partial files after exceeding its cap', async () => {
-  const { downloadToFile } = require(path.join(ROOT, 'lib/mediaTransfer'));
-  const server = http.createServer((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Transfer-Encoding': 'chunked' });
-    res.end(Buffer.alloc(200000, 4));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { downloadPublicFile } = require(path.join(ROOT, 'lib/publicMediaDownload'));
+  const { Readable } = require('node:stream');
   const dest = path.join(TMP, 'shared-too-large.mp3');
-  try {
-    await assert.rejects(downloadToFile(`http://127.0.0.1:${server.address().port}/audio`, dest, { maxBytes: 10000 }), (err) => err.code === 'TOO_BIG');
-    assert.equal(fs.existsSync(dest), false);
-  } finally {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(dest, { force: true });
-  }
+  await assert.rejects(downloadPublicFile('https://fixture.invalid/audio', dest, {
+    maxBytes: 10000,
+    minBytes: 1,
+    resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    request: async () => ({
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+      data: Readable.from([Buffer.alloc(200000, 4)]),
+    }),
+  }), (err) => err.code === 'TOO_BIG');
+  assert.equal(fs.existsSync(dest), false);
 });
 
 test('old Node runtimes fail at startup with panel-friendly guidance', () => {
@@ -951,7 +938,7 @@ for (const mode of ['valid-range', 'stale-416', 'wrong-offset']) {
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
-      const result = await httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest);
+      const result = await httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest, { allowPrivateHosts: true });
       assert.equal(result.bytes, data.length);
       assert.equal(Buffer.compare(fs.readFileSync(dest), data), 0);
       assert.deepEqual(ranges, mode === 'valid-range' ? ['bytes=500-'] : [mode === 'stale-416' ? 'bytes=30000-' : 'bytes=500-', null]);
@@ -962,13 +949,12 @@ for (const mode of ['valid-range', 'stale-416', 'wrong-offset']) {
   });
 }
 
-test('movie HTTP fallback respects cancellation during an in-flight response', async () => {
+test('movie HTTP download respects cancellation during an in-flight response', async () => {
   const { httpToFile } = await import(pathToFileURL(path.join(ROOT, 'lib/movies/engine/media/download.js')).href);
   let started, requests = 0;
-  const fallbackStarted = new Promise((resolve) => { started = resolve; });
+  const responseStarted = new Promise((resolve) => { started = resolve; });
   const server = http.createServer((_req, res) => {
     requests += 1;
-    if (requests === 1) return res.writeHead(503).end();
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Transfer-Encoding': 'chunked' });
     res.write(Buffer.alloc(20000, 4));
     started();
@@ -977,14 +963,14 @@ test('movie HTTP fallback respects cancellation during an in-flight response', a
   const dest = path.join(TMP, 'cancelled-fallback.mp4');
   let cancel = false, timer;
   try {
-    const task = httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest, { onAbort: () => cancel });
-    await fallbackStarted;
+    const task = httpToFile(`http://127.0.0.1:${server.address().port}/video`, dest, { onAbort: () => cancel, allowPrivateHosts: true });
+    await responseStarted;
     cancel = true;
     await assert.rejects(Promise.race([
       task,
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('fallback did not cancel')), 1800); }),
     ]), (err) => err.code === 'ABORTED');
-    assert.equal(requests, 2);
+    assert.equal(requests, 1);
     assert.equal(fs.existsSync(dest), false);
   } finally {
     clearTimeout(timer);

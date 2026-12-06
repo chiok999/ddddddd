@@ -1,3 +1,5 @@
+const selections = require('../../lib/selections');
+
 /**
  * Command menu
  *
@@ -120,7 +122,7 @@ module.exports = {
 
       await sock.sendMessage(extra.from, {
         text: buildCard(groups.length ? groups : allGroups, null, { prefix }),
-      }, { quoted: msg });
+      }, selections.quoteOpts(msg));
     } catch (err) {
       console.error('[menu] error:', err.message);
       await extra.reply(safeErrorMessage(err, { isOwner: Boolean(extra?.isOwner) }));

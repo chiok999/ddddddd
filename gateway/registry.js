@@ -53,21 +53,33 @@ function loadFolder(name, commands) {
   try {
     const exported = require(entry);
     const list = Array.isArray(exported) ? exported : [exported];
+    const pending = [];
+    const seen = new Set();
     for (const command of list) {
       if (!command || !command.name) continue;
-      if (typeof command.execute !== 'function') throw new Error(`.${command.name} has no execute()`);
-      commands.set(command.name, command);
-      owners.set(command.name, name);
-      canon.set(command.name, command.name);
-      info.names.push(command.name);
-      for (const alias of command.aliases || []) {
-        commands.set(alias, command);
-        owners.set(alias, name);
-        canon.set(alias, command.name);
+      if (typeof command.name !== 'string' || typeof command.execute !== 'function') throw new Error(`.${String(command.name)} has no valid execute()`);
+      const aliases = command.aliases == null ? [] : command.aliases;
+      if (!Array.isArray(aliases) || aliases.some((alias) => typeof alias !== 'string' || !alias.trim())) {
+        throw new Error(`.${command.name} has invalid aliases`);
       }
+      const keys = [command.name, ...aliases];
+      for (const key of keys) {
+        if (seen.has(key) || commands.has(key)) throw new Error(`duplicate command trigger: ${key}`);
+        seen.add(key);
+        pending.push({ key, command, canonical: command.name });
+      }
+      info.names.push(command.name);
     }
     if (!info.names.length) throw new Error('no command exported');
+    // Validate the entire folder first. A late bad export never leaves the
+    // earlier commands partially registered while the folder appears broken.
+    for (const { key, command, canonical } of pending) {
+      commands.set(key, command);
+      owners.set(key, name);
+      canon.set(key, canonical);
+    }
   } catch (error) {
+    info.names.length = 0;
     info.state = 'broken';
     info.reason = String(error?.message || error).slice(0, 300);
     console.error(`Error loading command folder "${name}": ${info.reason}`);

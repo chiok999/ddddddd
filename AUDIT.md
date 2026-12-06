@@ -147,3 +147,28 @@ smoke test. Branch `arena/87018650-ddddddd` at `083c26f`.
   formatting), so the flagged code path is unreachable here. Removing a
   working feature to silence an unreachable advisory would be a regression,
   not a fix.
+
+## Follow-up verification 2026-12-06
+
+This is a status update to the findings above, not a claim that the audit is
+exhaustive.
+
+- **Runtime database:** currently not tracked (`git ls-files database/bot.sqlite`
+  returns no entry) and ignored by `database/*.sqlite`; the local database file
+  remains on disk. The original finding is resolved in this checkout.
+- **HLS SSRF:** `hlsToFile()` currently forces the guarded native downloader;
+  subprocess HLS download paths are not selected. The native path validates
+  playlists, variants, segments, keys and redirects with DNS pinning. Unsupported
+  separate-audio manifests fail closed rather than falling back. Offline
+  regressions pass in `scripts/test-hls-security.js` and `scripts/test-preflight.js`.
+  This does not establish safety for arbitrary direct calls to every dormant
+  helper or for every external integration.
+- **Optional WebTorrent dependency advisory:** still open from the earlier audit;
+  this follow-up did not rerun `npm audit` or change the optional dependency.
+- **Validation:** `npm test` completed successfully: 350 test executions across
+  the seven configured suites, 348 passed, 2 skipped, 0 failed. Changed
+  JavaScript files passed `node --check`, and `git diff --check` passed.
+- **Limits:** no live WhatsApp account, production deployment, torrent swarm, or
+  external media provider was exercised. In particular, no production cause of
+  WhatsApp unlinking is confirmed by these code changes or local tests. The
+  exhaustive audit remains incomplete.

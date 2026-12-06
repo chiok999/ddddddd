@@ -1,5 +1,7 @@
 'use strict';
 
+const selections = require('../../lib/selections');
+
 // XJX's .song command: yt-search's first result, followed by the same
 // external audio resolver sequence and Baileys URL delivery.
 const config = require('../../config');
@@ -9,7 +11,7 @@ const log = require('../../lib/logger')('song');
 async function execute(sock, msg, args, extra) {
   const chatId = extra?.from || msg?.key?.remoteJid;
   const input = (Array.isArray(args) ? args : []).join(' ').trim();
-  const reply = (text) => sock.sendMessage(chatId, { text }, { quoted: msg });
+  const reply = (text) => sock.sendMessage(chatId, { text }, selections.quoteOpts(msg));
   if (!input) return reply('🎵 Please provide a song name or YouTube URL.');
 
   try {

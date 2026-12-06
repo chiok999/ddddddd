@@ -19,7 +19,7 @@ module.exports = {
       });
     } catch (err) {
       console.error('[ping] error:', err?.message || err);
-      await extra.reply('❌ Could not measure latency right now.');
+      await extra.reply('❌ Ping was measured, but WhatsApp could not update the reply.');
     }
   },
 };

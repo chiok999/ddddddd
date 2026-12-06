@@ -856,6 +856,13 @@ test('disconnect policy: each WhatsApp code gets its own delay, counter and verd
   plan = planDisconnect(counters, { statusCode: 440, message: '', random: noJitter });
   assert.equal(plan.delayMs, 300_000, 'the tenth conflict stands down for five minutes');
   assert.equal(plan.standDown, true);
+  for (let i = 0; i < 9; i++) plan = planDisconnect(counters, { statusCode: 440, random: noJitter });
+  plan = planDisconnect(counters, { statusCode: 440, random: noJitter });
+  assert.equal(plan.delayMs, 300_000, 'the second stand-down is still bounded');
+  for (let i = 0; i < 9; i++) plan = planDisconnect(counters, { statusCode: 440, random: noJitter });
+  plan = planDisconnect(counters, { statusCode: 440, random: noJitter });
+  assert.equal(plan.parked, true, 'the third ten-conflict cycle parks instead of retrying forever');
+  assert.equal(planDisconnect(counters, { statusCode: 440 }).parked, true, 'a parked conflict never schedules another retry');
 
   // A real logout is fatal; credentials are the caller's to preserve.
   counters = createDisconnectCounters();
@@ -878,12 +885,16 @@ test('disconnect policy: each WhatsApp code gets its own delay, counter and verd
   assert.equal(plan.delayMs, 60_000);
   assert.equal(counters.timeout408, 0, 'the counter restarts after a version refresh');
 
-  // 503 backs off linearly to five minutes; 500 stays fast and never fatal.
+  // 503 backs off; 500 (Baileys badSession) parks after a bounded retry budget.
   counters = createDisconnectCounters();
   planDisconnect(counters, { statusCode: 503, random: noJitter });
   planDisconnect(counters, { statusCode: 503, random: noJitter });
   assert.equal(planDisconnect(counters, { statusCode: 503, random: noJitter }).delayMs, 90_000);
-  assert.equal(planDisconnect(createDisconnectCounters(), { statusCode: 500, random: noJitter }).delayMs, 10_000);
+  counters = createDisconnectCounters();
+  assert.equal(planDisconnect(counters, { statusCode: 500, random: noJitter }).delayMs, 30_000);
+  assert.equal(planDisconnect(counters, { statusCode: 500, random: noJitter }).delayMs, 30_000);
+  assert.equal(planDisconnect(counters, { statusCode: 500, random: noJitter }).parked, true);
+  assert.equal(planDisconnect(createDisconnectCounters(), { statusCode: 500, message: 'bad session', random: noJitter }).parked, true);
   assert.equal(planDisconnect(createDisconnectCounters(), { statusCode: 515, random: noJitter }).delayMs, 1000);
 });
 
@@ -1045,6 +1056,7 @@ test('keep-alive server reports only counts, and the memory watchdog sheds on pr
   );
   const server = startKeepAliveServer({
     ports: [0],
+    healthToken: 'health-test-secret',
     status: () => ({ accounts: [{ state: 'connected', number: '265990000000' }] }),
     selfPingIntervalMs: 0,
     log: { warn() {} },
@@ -1060,8 +1072,23 @@ test('keep-alive server reports only counts, and the memory watchdog sheds on pr
     }).on('error', reject);
   });
   assert.equal(body.status, 200);
-  assert.match(body.text, /"connectedAccounts":1/);
-  assert.doesNotMatch(body.text, /265990000000/);
+  assert.deepEqual(JSON.parse(body.text), { ok: true, service: 'whatsapp' }, 'the public health route exposes no process or account metrics');
+  const detail = await new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: bound.port, path: '/health/details', headers: { authorization: 'Bearer health-test-secret' } }, (response) => {
+      let text = '';
+      response.on('data', (chunk) => { text += chunk; });
+      response.on('end', () => resolve({ status: response.statusCode, text }));
+    }).on('error', reject);
+  });
+  assert.equal(detail.status, 200);
+  assert.match(detail.text, /"connectedAccounts":1/);
+  assert.doesNotMatch(detail.text, /265990000000/);
+  const denied = await new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: bound.port, path: '/health/details' }, (response) => {
+      response.resume(); response.on('end', () => resolve(response.statusCode));
+    }).on('error', reject);
+  });
+  assert.equal(denied, 404);
   server.close();
 
   let shed = 0;

@@ -15,7 +15,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const zlib = require('zlib');
 const { createRequire } = require('node:module');
 const { createBotFixture, clearHostConfig } = require('./test-sandbox');
 
@@ -48,10 +47,12 @@ const json = (data, status = 200) => ({
 const html = (body) => ({ status: 200, body });
 
 let routes = [];
+const requests = [];
 const route = (matcher, responder) => routes.push([matcher, responder]);
 http.setTransportForTests(async (url, opts) => {
   let parsed;
   try { parsed = new URL(url); } catch { return json({}, 400); }
+  requests.push({ url, opts });
   for (const [matcher, responder] of routes) {
     if (!matcher(url, parsed, opts)) continue;
     const result = await responder(url, parsed, opts);
@@ -63,6 +64,7 @@ http.setTransportForTests(async (url, opts) => {
 
 test.beforeEach(() => {
   routes = [];
+  requests.length = 0;
   soundcloud._resetForTests();
 });
 test.after(() => {
@@ -256,35 +258,29 @@ test('SoundCloud client id is scraped from a public bundle and used for /resolve
 
 // ─── 6. Lyrics ─────────────────────────────────────────────────────────────
 
-test('Kugou lyrics decode: base64 → drop header → XOR → inflate', () => {
-  const plain = 'first line\nsecond line';
-  const compressed = zlib.deflateSync(Buffer.from(plain, 'utf8'));
-  const xored = Buffer.from(compressed);
-  for (let i = 0; i < xored.length; i++) xored[i] ^= C.KUGOU_CIPHER[i % 16];
-  const content = Buffer.concat([Buffer.alloc(4), xored]).toString('base64');
-  assert.equal(lyrics.decodeKugou(content), plain);
-  assert.equal(lyrics.stripTimestamps('[00:12.00]hello [123,45]world'), 'hello world');
-});
-
-test('LRCLIB wins; a miss falls through to Netease', async () => {
+test('lyrics use only LRCLIB; misses do not fall through to scraped catalogs', async () => {
   const track = { title: 'Song', artists: ['Artist'], album: 'Album', durationMs: 200000, cover: '' };
-  route((url, u) => u.pathname === '/api/get', () => json({
+  route((url, u) => u.hostname === 'lrclib.net' && u.pathname === '/api/get', () => json({
     plainLyrics: 'these are the words', syncedLyrics: '[00:01.00]these are the words',
   }));
   assert.equal((await lyrics.getLyrics(track)).source, 'lrclib-get');
 
   routes = [];
-  route((url, u) => u.pathname === '/api/get', () => json({}, 404));
-  route((url, u) => u.pathname === '/api/search', () => json([]));
-  route((url, u, opts) => u.pathname === '/api/search/get' && /s=/.test(String(opts?.body || '')), () => json({
-    result: { songs: [{ id: 99, name: 'Song' }] },
-  }));
-  route((url, u) => u.pathname === '/api/song/lyric/v1', () => json({
-    lrc: { lyric: '[00:01.00]netease words\n[00:05.00]more words' },
-  }));
-  const fallback = await lyrics.getLyrics(track);
-  assert.equal(fallback.source, 'netease');
-  assert.match(fallback.plain, /netease words/);
+  route((url, u) => u.hostname === 'lrclib.net' && u.pathname === '/api/get', () => json({}, 404));
+  route((url, u) => u.hostname === 'lrclib.net' && u.pathname === '/api/search', () => json([]));
+  assert.equal(await lyrics.getLyrics(track), null);
+  assert.ok(requests.every((request) => new URL(request.url).hostname === 'lrclib.net'));
+  assert.equal(lyrics.stripTimestamps('[00:12.00]hello'), 'hello');
+});
+
+test('music request deadlines abort the underlying transport', async () => {
+  let signal;
+  const result = await http.withTimeout((currentSignal) => {
+    signal = currentSignal;
+    return new Promise(() => {});
+  }, 10, 'timed out');
+  assert.equal(result, 'timed out');
+  assert.equal(signal.aborted, true);
 });
 
 // ─── 7. Duration matching + merged search ──────────────────────────────────
