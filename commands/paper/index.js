@@ -12,9 +12,8 @@ const selections = require('../../lib/selections');
  * .refreshpapers                    → (owner) force a vault refresh now
  *
  * v6.2 notes (speed + lightness):
- * - Persistent vault snapshot (database/vault_snapshot.json). Cold queries
- *   serve the snapshot instantly and refresh in the background — only the
- *   very first run ever blocks on a full walk.
+ * - Persistent vault snapshot (database/vault_snapshot.json). Searches use
+ *   the saved index immediately; only a cache miss blocks on a full vault walk.
  * - Delta sync: refreshes fetch only entries with created_at >= snapshot max
  *   (usually 1–3 requests) and fall back to a full walk if counts disagree.
  * - Parallel page fetch (8 concurrent) + one shared keep-alive HTTPS agent:
@@ -568,6 +567,9 @@ const agoText = (at) => {
   return days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
 };
 const MAX_PAPERS_PER_QUERY = Math.max(1, Math.min(20, Number(process.env.PAPER_MAX_PER_QUERY) || 10));
+const paperDownloadConcurrency = Number(process.env.PAPER_DOWNLOAD_CONCURRENCY || MAX_PAPERS_PER_QUERY);
+const PAPER_DOWNLOAD_CONCURRENCY = Number.isFinite(paperDownloadConcurrency) && Math.floor(paperDownloadConcurrency) >= 1
+  ? Math.floor(paperDownloadConcurrency) : MAX_PAPERS_PER_QUERY;
 
 // ─── .paper COMMAND ───────────────────────────────────────────────────────────
 const paperCmd = {
@@ -747,8 +749,8 @@ const paperCmd = {
         return extra.reply('❌ Matching papers exceed the file size limit.');
       }
 
-      for (let i = 0; i < sendable.length; i += 2) {
-        const chunk = sendable.slice(i, i + 2);
+      for (let i = 0; i < sendable.length; i += PAPER_DOWNLOAD_CONCURRENCY) {
+        const chunk = sendable.slice(i, i + PAPER_DOWNLOAD_CONCURRENCY);
         const jobs = await Promise.all(chunk.map(async (file) => {
           try {
             const download = await downloadFileToDisk(file);
