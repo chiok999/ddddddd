@@ -618,6 +618,8 @@ const vaultFiles = [
   { id: 902, hash: 'h902', name: 'NURS 2201 2023 END OF SEMESTER.pdf', size: 2048, created_at: '2025-01-01T00:00:00Z' },
 ];
 let downloadDelay = 0;
+let paperActiveDownloads = 0;
+let paperPeakDownloads = 0;
 function paperHarness() {
   const docs = []; const texts = [];
   const sock = { async sendMessage(chat, body) { if (body.document) docs.push({ chat, name: body.fileName }); return { key: { id: 'p' } }; } };
@@ -634,10 +636,14 @@ function paperHarness() {
 test.before(() => {
   paperCmd._setVaultFilesForTests(vaultFiles);
   paperCmd._setDownloaderForTests(async (file) => {
-    if (downloadDelay) await new Promise((resolve) => setTimeout(resolve, downloadDelay));
-    const tmp = botRequire('../lib/tempManager').createTempFilePath('paper', 'pdf');
-    fs.writeFileSync(tmp, '%PDF-1.4');
-    return { tmp, releaseHold() {} };
+    paperActiveDownloads++;
+    paperPeakDownloads = Math.max(paperPeakDownloads, paperActiveDownloads);
+    try {
+      if (downloadDelay) await new Promise((resolve) => setTimeout(resolve, downloadDelay));
+      const tmp = botRequire('../lib/tempManager').createTempFilePath('paper', 'pdf');
+      fs.writeFileSync(tmp, '%PDF-1.4');
+      return { tmp, releaseHold() {} };
+    } finally { paperActiveDownloads--; }
   });
 });
 test.after(() => { paperCmd._setDownloaderForTests(null); paperCmd._setVaultFilesForTests(null); });
@@ -687,6 +693,28 @@ test('paper: two people asking at the same moment in one group trigger one send,
     await Promise.all([h.run(group, { session: 'linked:a' }), h.run(group, { session: 'linked:b' })]);
   } finally { downloadDelay = 0; }
   assert.equal(h.docs.length, 2, 'each paper is sent once');
+});
+
+test('paper: downloads a batch concurrently before sending the files', async () => {
+  const files = Array.from({ length: 8 }, (_, i) => ({
+    id: 950 + i,
+    hash: `h${950 + i}`,
+    name: `NURS 2201 ${2018 + i} END OF SEMESTER.pdf`,
+    size: 1024,
+    created_at: `202${i}-01-01T00:00:00Z`,
+  }));
+  paperCmd._setVaultFilesForTests(files);
+  paperPeakDownloads = 0;
+  downloadDelay = 25;
+  try {
+    const h = paperHarness();
+    await h.run('120363000000000005@g.us', { owner: true });
+    assert.equal(h.docs.length, files.length);
+    assert.equal(paperPeakDownloads, files.length);
+  } finally {
+    downloadDelay = 0;
+    paperCmd._setVaultFilesForTests(vaultFiles);
+  }
 });
 
 test('paper log: the window is 5 days, writes are bulk, and old entries are pruned', () => {
